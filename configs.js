@@ -6,8 +6,9 @@
 
      1. CONFIG ........ réglages techniques de l'application
      2. Utilitaires ... $, uid, dates, nombres, CSV, téléchargement
-     3. Store ......... "base de données" (localStorage) + événements
-     4. Images ........ stockage des captures d'écran (IndexedDB)
+     3. Store ......... base de données : SUPABASE (PostgreSQL + temps réel)
+                        ou navigateur (localStorage) en mode démo
+     4. Images ........ captures d'écran : Supabase Storage ou IndexedDB
      5. Auth .......... connexion SANS mot de passe (code à usage unique)
      6. Stats ......... calcul du capital, performance, drawdown, score
      7. Social ........ likes et commentaires sur les trades
@@ -17,8 +18,15 @@
     11. Ticker ........ bandeau défilant (cours + annonces)
     12. Seed .......... données de démonstration
 
-   ⚠️  Mode DÉMO : tout est stocké dans le navigateur. Pour une mise en
-   production multi-utilisateurs, voir README.md (backend Supabase/Node).
+   🔌 BASE DE DONNÉES
+   • CONFIG.supabase.url + anonKey renseignés → mode SUPABASE : données
+     partagées entre tous les visiteurs, connexion par code e-mail,
+     captures dans Supabase Storage, mises à jour en temps réel.
+   • Laissés vides → mode DÉMO : tout reste dans ce navigateur.
+   Installation de Supabase : voir README.md et supabase/schema.sql.
+
+   Le démarrage est asynchrone : les pages attendent la promesse `Ready`
+   (déclarée à la fin de ce fichier) avant d'afficher quoi que ce soit.
    ===================================================================== */
 'use strict';
 
@@ -27,7 +35,22 @@
    ===================================================================== */
 const CONFIG = {
   appName: 'TradeArena',
-  version: '1.0.0',
+  version: '1.1.0',
+
+  /* ---------------------------------------------------------------
+     SUPABASE — à remplir avec les valeurs de votre projet :
+     Supabase › Project Settings › API (ou « Data API » / « API Keys »)
+       url     : Project URL      ex. https://abcdxyz.supabase.co
+       anonKey : clé « anon public » (ou « publishable »). Elle peut être
+                 publique : la sécurité repose sur les règles RLS de
+                 supabase/schema.sql.
+     ⚠️ Ne mettez JAMAIS la clé « service_role » ici.
+     --------------------------------------------------------------- */
+  supabase: {
+    url: '',
+    anonKey: '',
+    bucket: 'screenshots',      // bucket Storage des captures d'écran
+  },
 
   // Clés de stockage navigateur
   storageKey: 'tradearena-db-v1',
@@ -86,6 +109,9 @@ const DAY = 864e5;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+/** UUID v4 : identifiant des profils (compatible avec les comptes Supabase Auth) */
+const newUUID = () => crypto.randomUUID ? crypto.randomUUID()
+  : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const startOfDay = t => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const debounce = (fn, ms = 250) => { let h; return (...a) => { clearTimeout(h); h = setTimeout(() => fn(...a), ms); }; };
@@ -186,15 +212,24 @@ const Utils = {
 };
 
 /* =====================================================================
-   3. STORE — base de données locale
+   3. BACKEND & STORE — base de données
    ---------------------------------------------------------------------
-   Toutes les collections sont rangées dans UNE clé localStorage.
-   Chaque modification déclenche l'événement "store:change" ; les autres
-   onglets ouverts reçoivent l'événement "storage" et se rafraîchissent
-   automatiquement (rechargement dynamique sans recharger la page).
+   Le Store garde TOUTES les données lisibles en mémoire (cache) : les
+   vues lisent de façon synchrone (Store.all / get / where) et écrivent
+   via insert / update / remove.
 
-   Collections :
-     users ........ comptes (trader / admin)
+   • Mode SUPABASE : au démarrage, chaque table est chargée (dans la
+     limite des droits RLS de l'utilisateur), puis un abonnement
+     « Realtime » applique au cache les changements faits par les autres
+     visiteurs. Les écritures sont appliquées tout de suite au cache
+     (interface instantanée) puis envoyées à Supabase dans l'ordre.
+   • Mode DÉMO : le cache est sauvegardé dans localStorage.
+
+   Dans les deux cas, chaque changement déclenche l'événement
+   "store:change" → les pages se mettent à jour sans rechargement.
+
+   Collections (→ tables Supabase) :
+     users ........ profils (→ profiles + profile_private pour e-mail/clé API)
      trades ....... entrées du journal
      cashflows .... dépôts, retraits, ajustements de solde
      courses ...... formations en ligne
@@ -202,19 +237,61 @@ const Utils = {
      announcements  messages du bandeau
      comments ..... commentaires sur les trades
      logs ......... journal d'activité (admin)
-     otps ......... codes de connexion temporaires
+     otps ......... codes de connexion (mode démo uniquement)
    ===================================================================== */
+const Backend = {
+  mode: CONFIG.supabase.url && CONFIG.supabase.anonKey ? 'supabase' : 'local',
+  get remote() { return this.mode === 'supabase'; },
+  sb: null,                                   // client Supabase (créé dans Store.init)
+  get ingestUrl() {                            // adresse du webhook d'import automatique
+    return this.remote ? `${CONFIG.supabase.url.replace(/\/$/, '')}/functions/v1/ingest` : `${CONFIG.apiBaseUrl}/v1/ingest`;
+  },
+  label() { return this.remote ? `Supabase (${CONFIG.supabase.url.replace(/^https?:\/\//, '')})` : 'Navigateur (mode démo)'; },
+};
+
+/* Correspondance objets JS (camelCase) ↔ colonnes PostgreSQL (snake_case) */
+const Schema = {
+  table: { users: 'profiles', trades: 'trades', cashflows: 'cashflows', courses: 'courses', battles: 'battles', announcements: 'announcements', comments: 'comments', logs: 'logs' },
+  columns: {
+    profiles: ['id', 'name', 'role', 'status', 'bio', 'market', 'strategy', 'color', 'currency', 'initial_capital', 'start_date', 'goal_capital', 'public', 'show_amounts', 'default_public', 'theme', 'completed_courses', 'last_login', 'created_at', 'updated_at'],
+    profile_private: ['id', 'email', 'api_key', 'created_at', 'updated_at'],
+    trades: ['id', 'user_id', 'date', 'market', 'symbol', 'direction', 'size', 'entry', 'exit', 'sl', 'tp', 'multiplier', 'pnl', 'fees', 'setup', 'timeframe', 'emotion', 'discipline', 'tags', 'notes', 'lessons', 'images', 'public', 'hidden', 'likes', 'source', 'created_at', 'updated_at'],
+    cashflows: ['id', 'user_id', 'type', 'amount', 'date', 'note', 'source', 'created_at', 'updated_at'],
+    courses: ['id', 'title', 'description', 'category', 'level', 'duration', 'video_url', 'content', 'published', 'members_only', 'position', 'created_at', 'updated_at'],
+    battles: ['id', 'title', 'description', 'participants', 'start_at', 'end_at', 'metric', 'public', 'approved', 'created_by', 'created_at', 'updated_at'],
+    announcements: ['id', 'text', 'active', 'created_at', 'updated_at'],
+    comments: ['id', 'trade_id', 'user_id', 'text', 'created_at', 'updated_at'],
+    logs: ['id', 'user_id', 'action', 'detail', 'created_at'],
+  },
+  rename: { order: 'position', start: 'start_at', end: 'end_at' },     // mots réservés SQL
+  unrename: { position: 'order', start_at: 'start', end_at: 'end' },
+  toRow(table, obj) {
+    const row = {}, cols = this.columns[table];
+    for (const [k, v] of Object.entries(obj)) {
+      if (v === undefined) continue;
+      const c = this.rename[k] || k.replace(/[A-Z]/g, m => '_' + m.toLowerCase());
+      if (cols.includes(c)) row[c] = v;
+    }
+    return row;
+  },
+  fromRow(row) {
+    const o = {};
+    for (const [k, v] of Object.entries(row)) o[Schema.unrename[k] || k.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = v;
+    return o;
+  },
+};
+
 const Store = (() => {
   const COLS = ['users', 'trades', 'cashflows', 'courses', 'battles', 'announcements', 'comments', 'logs', 'otps'];
   const KEY = CONFIG.storageKey;
-  let db = null, batching = false;
+  let db = null, batching = false, pending = null;
 
   const empty = () => {
     const d = { v: 1, settings: { ...CONFIG.defaultSettings } };
     COLS.forEach(c => d[c] = []);
     return d;
   };
-  const load = () => {
+  const loadLocal = () => {
     try {
       const d = JSON.parse(localStorage.getItem(KEY));
       if (d && d.v === 1) {
@@ -222,76 +299,246 @@ const Store = (() => {
         d.settings = { ...CONFIG.defaultSettings, ...d.settings };
         return d;
       }
-    } catch (e) { console.warn('Base illisible, réinitialisation', e); }
+    } catch (e) { console.warn('Base locale illisible, réinitialisation', e); }
     return null;
   };
   const emit = () => window.dispatchEvent(new CustomEvent('store:change'));
   const persist = () => {
     if (batching) return;
-    try { localStorage.setItem(KEY, JSON.stringify(db)); }
-    catch (e) { UI.toast('Stockage du navigateur plein : exportez puis nettoyez vos données.', 'err', 6000); }
+    if (!Backend.remote) {
+      try { localStorage.setItem(KEY, JSON.stringify(db)); }
+      catch (e) { UI.toast('Stockage du navigateur plein : exportez puis nettoyez vos données.', 'err', 6000); }
+    }
     emit();
   };
 
-  // Synchronisation entre onglets
-  window.addEventListener('storage', e => { if (e.key === KEY) { db = load() || empty(); emit(); } });
+  /* ---------- Écritures vers Supabase (file d'attente ordonnée) ---------- */
+  let queue = Promise.resolve();
+  const run = (label, fn) => {
+    queue = queue.then(fn).then(r => { if (r && r.error) throw r.error; })
+      .catch(err => { console.error(label, err); UI.toast(`Supabase (${label}) : ${err.message || err}`, 'err', 7000); });
+    return queue;
+  };
+  const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
+
+  async function pushRows(c, objs, upsert = false) {
+    const t = Schema.table[c]; if (!t) return null;
+    let r = null;
+    for (const part of chunk(objs, 400)) {
+      const rows = part.map(o => Schema.toRow(t, o));
+      r = await (upsert ? Backend.sb.from(t).upsert(rows) : Backend.sb.from(t).insert(rows));
+      if (r.error) return r;
+      if (c === 'users') {
+        const priv = part.filter(o => o.email || o.apiKey).map(o => Schema.toRow('profile_private', o));
+        if (priv.length) { r = await (upsert ? Backend.sb.from('profile_private').upsert(priv) : Backend.sb.from('profile_private').insert(priv)); if (r.error) return r; }
+      }
+    }
+    return r;
+  }
+  function remoteInsert(c, objs) {
+    if (!Backend.remote || !Schema.table[c]) return;
+    if (batching) { (pending[c] ||= []).push(...objs); return; }
+    run('ajout', () => pushRows(c, objs));
+  }
+  function remoteUpdate(c, id, patch) {
+    if (!Backend.remote || !Schema.table[c]) return;
+    run('modification', async () => {
+      const t = Schema.table[c], row = Schema.toRow(t, patch);
+      let r = Object.keys(row).length ? await Backend.sb.from(t).update(row).eq('id', id) : null;
+      if (r?.error) return r;
+      if (c === 'users') {
+        const p = Schema.toRow('profile_private', patch);
+        if (p.email || p.api_key) r = await Backend.sb.from('profile_private').update(p).eq('id', id);
+      }
+      return r;
+    });
+  }
+  function remoteDelete(c, ids) {
+    if (!Backend.remote || !Schema.table[c] || !ids.length) return;
+    run('suppression', async () => {
+      let r = null;
+      for (const part of chunk(ids, 150)) { r = await Backend.sb.from(Schema.table[c]).delete().in('id', part); if (r.error) return r; }
+      return r;
+    });
+  }
+
+  /* ---------- Chargement complet depuis Supabase ---------- */
+  async function reload() {
+    const sb = Backend.sb;
+    const all = async t => {
+      const out = [];
+      for (let from = 0; ; from += 1000) {
+        const { data, error } = await sb.from(t).select('*').order('id').range(from, from + 999);
+        if (error) throw new Error(`table « ${t} » : ${error.message}`);
+        out.push(...data);
+        if (data.length < 1000) break;
+      }
+      return out;
+    };
+    const one = (q, t) => q.then(r => { if (r.error) throw new Error(`table « ${t} » : ${r.error.message}`); return r.data; });
+    const [profiles, priv, trades, stats, cashflows, courses, battles, anns, comments, logs, settings] = await Promise.all([
+      all('profiles'), all('profile_private'), all('trades'), all('trade_stats'), all('cashflows'), all('courses'),
+      all('battles'), all('announcements'), all('comments'),
+      one(sb.from('logs').select('*').order('created_at', { ascending: false }).limit(500), 'logs'),
+      one(sb.from('settings').select('data').eq('id', 1).maybeSingle(), 'settings'),
+    ]);
+    const F = Schema.fromRow, d = empty();
+    const privMap = new Map(priv.map(p => [p.id, p]));
+    d.users = profiles.map(r => { const u = F(r), p = privMap.get(r.id); u.email = p?.email || ''; if (p) u.apiKey = p.api_key; return u; });
+    d.trades = trades.map(F);
+    // Trades privés des autres traders : seuls les chiffres (vue trade_stats) sont lus,
+    // pour que les courbes de capital et les classements restent justes.
+    const have = new Set(d.trades.map(t => t.id));
+    stats.forEach(s => { if (!have.has(s.id)) d.trades.push({ ...F(s), public: false, hidden: false, stub: true, images: [], tags: [], likes: [] }); });
+    d.cashflows = cashflows.map(F); d.courses = courses.map(F); d.battles = battles.map(F);
+    d.announcements = anns.map(F); d.comments = comments.map(F); d.logs = logs.map(F);
+    d.settings = { ...CONFIG.defaultSettings, ...(settings?.data || {}) };
+    db = d;
+  }
+
+  /* ---------- Temps réel : changements faits par les autres visiteurs ---------- */
+  function subscribe() {
+    const inv = Object.fromEntries(Object.entries(Schema.table).map(([c, t]) => [t, c]));
+    const ch = Backend.sb.channel('tradearena-db');
+    [...Object.values(Schema.table), 'profile_private', 'settings'].forEach(t =>
+      ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, pl => {
+        if (t === 'settings') { if (pl.new?.data) Object.assign(db.settings, pl.new.data); return emit(); }
+        if (t === 'profile_private') {
+          const u = api.get('users', (pl.new || pl.old)?.id);
+          if (u && pl.new?.id) { u.email = pl.new.email; u.apiKey = pl.new.api_key; }
+          return emit();
+        }
+        const c = inv[t];
+        if (pl.eventType === 'DELETE') db[c] = db[c].filter(x => x.id !== pl.old.id);
+        else {
+          const o = Schema.fromRow(pl.new);
+          if (c === 'trades') o.stub = false;
+          const ex = api.get(c, o.id);
+          if (ex) Object.assign(ex, o); else if (c === 'logs') db.logs.unshift(o); else db[c].push(o);
+        }
+        emit();
+      }));
+    ch.subscribe();
+  }
 
   const api = {
-    init() {
-      db = load();
-      if (!db) { db = empty(); api.batch(() => Seed.run()); }
+    async init() {
+      if (!Backend.remote) {
+        db = loadLocal();
+        if (!db) { db = empty(); api.batch(() => Seed.run()); }
+        return;
+      }
+      if (!window.supabase?.createClient) throw new Error('La bibliothèque Supabase n\'a pas pu être chargée (vérifiez la connexion Internet).');
+      Backend.sb = window.supabase.createClient(CONFIG.supabase.url, CONFIG.supabase.anonKey);
+      await Auth.init();
+      await reload();
+      subscribe();
     },
+    reload: async () => { if (Backend.remote) { await reload(); emit(); } },
+    flush: () => queue,                         // attendre la fin des envois vers Supabase
+
     all: c => db[c],
     get: (c, id) => db[c].find(x => x.id === id),
     where: (c, fn) => db[c].filter(fn),
     insert(c, o) {
-      o.id = o.id || uid();
+      o.id = o.id || (c === 'users' ? newUUID() : uid());
       o.createdAt = o.createdAt || Date.now();
-      db[c].push(o); persist(); return o;
+      db[c].push(o);
+      remoteInsert(c, [o]); persist(); return o;
     },
-    update(c, id, patch) {
+    /** remote:false → ne modifie que le cache (la base est déjà à jour) */
+    update(c, id, patch, { remote = true } = {}) {
       const o = api.get(c, id); if (!o) return null;
-      Object.assign(o, patch, { updatedAt: Date.now() }); persist(); return o;
+      const p = { ...patch, updatedAt: Date.now() };
+      Object.assign(o, p);
+      if (remote) remoteUpdate(c, id, p);
+      persist(); return o;
     },
-    remove(c, id) { db[c] = db[c].filter(x => x.id !== id); persist(); },
-    removeWhere(c, fn) { db[c] = db[c].filter(x => !fn(x)); persist(); },
-    /** Regroupe plusieurs écritures en une seule sauvegarde */
-    batch(fn) { batching = true; try { fn(); } finally { batching = false; persist(); } },
+    remove(c, id) { db[c] = db[c].filter(x => x.id !== id); remoteDelete(c, [id]); persist(); },
+    removeWhere(c, fn) {
+      const ids = db[c].filter(fn).map(x => x.id);
+      db[c] = db[c].filter(x => !fn(x));
+      remoteDelete(c, ids); persist();
+    },
+    /** Regroupe plusieurs écritures (une seule sauvegarde / insertions groupées) */
+    batch(fn) {
+      batching = true; pending = {};
+      try { fn(); }
+      finally {
+        batching = false;
+        const p = pending; pending = null;
+        ['users', 'courses', 'trades', 'cashflows', 'battles', 'announcements', 'comments', 'logs']
+          .forEach(c => p[c]?.length && run('ajout groupé', () => pushRows(c, p[c])));
+        persist();
+      }
+    },
 
     settings: () => db.settings,
-    setSettings(patch) { Object.assign(db.settings, patch); persist(); },
-
-    log(action, detail = '') {
-      const u = Auth.current();
-      db.logs.unshift({ id: uid(), createdAt: Date.now(), userId: u?.id || null, action, detail });
-      if (db.logs.length > 500) db.logs.length = 500;
+    setSettings(patch) {
+      Object.assign(db.settings, patch);
+      if (Backend.remote) run('réglages', () => Backend.sb.from('settings').upsert({ id: 1, data: db.settings }));
       persist();
     },
 
-    exportAll: () => JSON.stringify(db, null, 2),
-    importAll(json) {
+    log(action, detail = '') {
+      const u = Auth.current();
+      const entry = { id: uid(), createdAt: Date.now(), userId: u?.id || null, action, detail: String(detail || '') };
+      db.logs.unshift(entry);
+      if (db.logs.length > 500) db.logs.length = 500;
+      remoteInsert('logs', [entry]); persist();
+    },
+
+    exportAll: () => JSON.stringify({ ...db, otps: [] }, null, 2),
+    async importAll(json) {
       const d = JSON.parse(json);
       if (!d || d.v !== 1 || !Array.isArray(d.users)) throw new Error('Fichier de sauvegarde invalide');
-      localStorage.setItem(KEY, JSON.stringify(d));
-      db = load(); emit();
+      if (!Backend.remote) { localStorage.setItem(KEY, JSON.stringify(d)); db = loadLocal(); emit(); return; }
+      for (const c of ['users', 'courses', 'trades', 'cashflows', 'battles', 'announcements', 'comments']) {
+        const objs = (d[c] || []).filter(o => !o.stub);
+        if (objs.length) { const r = await pushRows(c, objs, true); if (r?.error) throw new Error(`${c} : ${r.error.message}`); }
+      }
+      if (d.settings) { const r = await Backend.sb.from('settings').upsert({ id: 1, data: d.settings }); if (r.error) throw r.error; }
+      await api.reload();
     },
-    resetDemo() { db = empty(); api.batch(() => Seed.run()); },
-    clearAll() { const admins = db.users.filter(u => u.role === 'admin'); db = empty(); db.users = admins; persist(); },
-    sizeKB: () => Math.round((localStorage.getItem(KEY) || '').length / 1024),
+    /** Vide la plateforme (les administrateurs sont conservés) */
+    async clearAll() {
+      if (!Backend.remote) { const admins = db.users.filter(u => u.role === 'admin'); db = empty(); db.users = admins; persist(); return; }
+      await queue;
+      for (const t of ['comments', 'trades', 'cashflows', 'battles', 'courses', 'announcements', 'logs']) {
+        const { error } = await Backend.sb.from(t).delete().not('id', 'is', null);
+        if (error) throw new Error(`${t} : ${error.message}`);
+      }
+      const { error } = await Backend.sb.from('profiles').delete().neq('role', 'admin');
+      if (error) throw new Error(error.message);
+      await api.reload();
+    },
+    /** Remplace tout par les données de démonstration */
+    async resetDemo() {
+      if (!Backend.remote) { db = empty(); api.batch(() => Seed.run()); return; }
+      await api.clearAll();
+      api.batch(() => Seed.run());
+      await queue;
+      await api.reload();
+    },
+    sizeKB: () => Backend.remote ? null : Math.round((localStorage.getItem(KEY) || '').length / 1024),
   };
   return api;
 })();
 
 /* =====================================================================
-   4. IMAGES — captures d'écran dans IndexedDB
+   4. IMAGES — captures d'écran
    ---------------------------------------------------------------------
-   localStorage est limité (~5 Mo) : les images sont compressées en JPEG
-   puis rangées dans IndexedDB. Un trade ne garde que leurs identifiants.
+   Les images sont d'abord compressées en JPEG (1600 px max), puis :
+   • mode Supabase : envoyées dans le bucket Storage « screenshots »,
+     dans un dossier au nom de l'utilisateur (identifiant = chemin) ;
+   • mode démo : rangées dans IndexedDB (identifiant = "img_…").
+   Un trade ne garde que les identifiants des images.
    Dans le HTML : <img data-img="ID"> puis Images.hydrate(conteneur).
    ===================================================================== */
 const Images = (() => {
   let dbp = null;
   const cache = new Map();
+  const isRemoteId = id => String(id).includes('/');
   const open = () => dbp ||= new Promise((res, rej) => {
     const r = indexedDB.open(CONFIG.imageDbName, 1);
     r.onupgradeneeded = () => r.result.createObjectStore('img');
@@ -320,23 +567,39 @@ const Images = (() => {
     img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Image illisible')); };
     img.src = url;
   });
+  const bucket = () => Backend.sb.storage.from(CONFIG.supabase.bucket);
 
   const api = {
     async save(file) {
       if (!file || !file.type.startsWith('image/')) throw new Error('Seules les images sont acceptées');
       const blob = await compress(file);
+      if (Backend.remote) {
+        const path = `${Auth.current()?.id || 'anonyme'}/${uid()}.jpg`;
+        const { error } = await bucket().upload(path, blob, { contentType: 'image/jpeg', upsert: false });
+        if (error) throw new Error('Envoi de l\'image impossible : ' + error.message);
+        return path;
+      }
       const id = 'img_' + uid();
       await tx('readwrite', st => st.put(blob, id));
       return id;
     },
     async url(id) {
       if (cache.has(id)) return cache.get(id);
-      const blob = await tx('readonly', st => st.get(id));
-      if (!blob) return null;
-      const u = URL.createObjectURL(blob); cache.set(id, u); return u;
+      let u = null;
+      if (isRemoteId(id)) { if (Backend.remote) u = bucket().getPublicUrl(id).data.publicUrl; }
+      else { const blob = await tx('readonly', st => st.get(id)); if (blob) u = URL.createObjectURL(blob); }
+      if (u) cache.set(id, u);
+      return u;
     },
-    async remove(id) { try { await tx('readwrite', st => st.delete(id)); cache.delete(id); } catch {} },
-    async clear() { await tx('readwrite', st => st.clear()); cache.clear(); },
+    async remove(id) {
+      try {
+        if (isRemoteId(id)) { if (Backend.remote) await bucket().remove([id]); }
+        else await tx('readwrite', st => st.delete(id));
+        cache.delete(id);
+      } catch {}
+    },
+    /** Vide les images locales (en mode Supabase, gérer le bucket depuis le tableau de bord) */
+    async clear() { try { await tx('readwrite', st => st.clear()); } catch {} cache.clear(); },
     hydrate(root = document) {
       $$('img[data-img]:not([src])', root).forEach(async el => {
         try { const u = await api.url(el.dataset.img); if (u) el.src = u; else el.classList.add('img-missing'); }
@@ -350,17 +613,32 @@ const Images = (() => {
 /* =====================================================================
    5. AUTH — connexion sans mot de passe
    ---------------------------------------------------------------------
-   1) l'utilisateur saisit son e-mail → un code à 6 chiffres est généré
-   2) il saisit le code → session créée (compte créé si nouvel e-mail)
-   En DÉMO, le code est affiché à l'écran. En production, il est envoyé
-   par e-mail par le serveur (voir README : Supabase Auth « OTP »).
+   1) l'utilisateur saisit son e-mail → un code à usage unique est envoyé
+   2) il saisit le code → session créée (profil créé si nouvel e-mail)
+   • Mode Supabase : Supabase Auth envoie le code par e-mail
+     (signInWithOtp / verifyOtp). Le rôle admin et le statut sont fixés
+     CÔTÉ SERVEUR (table admin_emails + trigger, voir schema.sql).
+   • Mode démo : le code est généré ici et affiché à l'écran.
+   Toutes les fonctions sont asynchrones (await Auth.requestCode(...)).
    ===================================================================== */
 const Auth = {
+  _uid: null,                       // identifiant de l'utilisateur connecté (mode Supabase)
   normalize: e => String(e || '').trim().toLowerCase(),
   validEmail: e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e),
   isAdminEmail: e => CONFIG.adminEmails.map(Auth.normalize).includes(Auth.normalize(e)),
 
+  /** Mode Supabase : récupère la session enregistrée et suit ses changements */
+  async init() {
+    const { data } = await Backend.sb.auth.getSession();
+    Auth._uid = data.session?.user?.id || null;
+    Backend.sb.auth.onAuthStateChange((_ev, s) => { Auth._uid = s?.user?.id || null; });
+  },
+
   current() {
+    if (Backend.remote) {
+      const u = Auth._uid && Store.get('users', Auth._uid);
+      return u && u.status === 'active' ? u : null;
+    }
     let s; try { s = JSON.parse(localStorage.getItem(CONFIG.sessionKey) || sessionStorage.getItem(CONFIG.sessionKey)); } catch {}
     if (!s || s.exp < Date.now()) return null;
     const u = Store.get('users', s.userId);
@@ -368,16 +646,27 @@ const Auth = {
   },
   isAdmin(u = Auth.current()) { return !!u && u.role === 'admin'; },
 
-  /** Étape 1 : demande d'un code. Retourne le code (affiché en démo). */
-  requestCode(email) {
+  /** Étape 1 : demande d'un code. Retourne le code en mode démo, null avec Supabase (envoyé par e-mail). */
+  async requestCode(email) {
     email = Auth.normalize(email);
     if (!Auth.validEmail(email)) throw new Error('Adresse e-mail invalide');
     const st = Store.settings();
     const user = Store.all('users').find(u => u.email === email);
     const admin = Auth.isAdminEmail(email) || user?.role === 'admin';
-    if (st.maintenance && !admin) throw new Error(st.maintenanceMessage);
-    if (!user && !st.allowSignup && !admin) throw new Error('Les inscriptions sont actuellement fermées.');
+    if (st.maintenance && !admin && !Backend.remote) throw new Error(st.maintenanceMessage);
     if (user?.status === 'banned') throw new Error('Ce compte a été suspendu. Contactez un administrateur.');
+
+    if (Backend.remote) {
+      const { error } = await Backend.sb.auth.signInWithOtp({ email, options: { shouldCreateUser: !!st.allowSignup || admin } });
+      if (error) {
+        if (/signups? not allowed|not found/i.test(error.message)) throw new Error('Les inscriptions sont actuellement fermées.');
+        if (/rate|security purposes|seconds/i.test(error.message)) throw new Error('Trop de demandes : patientez une minute avant de redemander un code.');
+        throw new Error(error.message);
+      }
+      return null;
+    }
+
+    if (!user && !st.allowSignup && !admin) throw new Error('Les inscriptions sont actuellement fermées.');
     const code = Array.from({ length: CONFIG.otpLength }, () => Math.floor(Math.random() * 10)).join('');
     Store.batch(() => {
       Store.removeWhere('otps', o => o.email === email || o.exp < Date.now());
@@ -387,16 +676,18 @@ const Auth = {
   },
 
   /** Étape 2 : vérification du code → { user, isNew } */
-  verify(email, code, remember = true) {
+  async verify(email, code, remember = true) {
     email = Auth.normalize(email);
     code = String(code || '').replace(/\D/g, '');
+    if (Backend.remote) return Auth._verifyRemote(email, code);
+
     const otp = Store.all('otps').find(o => o.email === email);
     if (!otp || otp.exp < Date.now()) throw new Error('Code expiré : demandez-en un nouveau.');
     if (otp.code !== code) {
-      otp.tries++;
-      if (otp.tries >= CONFIG.otpMaxTries) { Store.remove('otps', otp.id); throw new Error('Trop d\'essais : demandez un nouveau code.'); }
-      Store.update('otps', otp.id, { tries: otp.tries });
-      throw new Error(`Code incorrect (${CONFIG.otpMaxTries - otp.tries} essai(s) restant(s))`);
+      const tries = otp.tries + 1;
+      if (tries >= CONFIG.otpMaxTries) { Store.remove('otps', otp.id); throw new Error('Trop d\'essais : demandez un nouveau code.'); }
+      Store.update('otps', otp.id, { tries });
+      throw new Error(`Code incorrect (${CONFIG.otpMaxTries - tries} essai(s) restant(s))`);
     }
     Store.remove('otps', otp.id);
 
@@ -412,6 +703,36 @@ const Auth = {
     if (remember) localStorage.setItem(CONFIG.sessionKey, session);
     else sessionStorage.setItem(CONFIG.sessionKey, session);
     Store.update('users', user.id, { lastLogin: Date.now() });
+    return { user, isNew };
+  },
+
+  async _verifyRemote(email, code) {
+    const sb = Backend.sb;
+    const { data, error } = await sb.auth.verifyOtp({ email, token: code, type: 'email' });
+    if (error || !data?.user) throw new Error('Code incorrect ou expiré : vérifiez le dernier e-mail reçu.');
+    const userId = data.user.id;
+    Auth._uid = userId;
+
+    let { data: prof, error: e1 } = await sb.from('profiles').select('*').eq('id', userId).maybeSingle();
+    if (e1) throw new Error(e1.message);
+    let isNew = false;
+    if (!prof) {
+      // Premier passage : création du profil (rôle et statut imposés par le trigger SQL)
+      const nu = Auth.newUser(email, { id: userId, createdAt: Date.now() });
+      const r1 = await sb.from('profiles').insert(Schema.toRow('profiles', nu)).select().single();
+      if (r1.error) throw new Error(r1.error.message);
+      const r2 = await sb.from('profile_private').insert(Schema.toRow('profile_private', nu));
+      if (r2.error) throw new Error(r2.error.message);
+      prof = r1.data; isNew = true;
+      await sb.from('logs').insert({ id: uid(), user_id: userId, action: 'Inscription', detail: email, created_at: Date.now() });
+    }
+    if (prof.status !== 'active') {
+      await sb.auth.signOut();
+      throw new Error(prof.status === 'pending' ? 'Votre compte est en attente de validation par un administrateur.' : 'Ce compte a été suspendu.');
+    }
+    await sb.from('profiles').update({ last_login: Date.now() }).eq('id', userId);
+    const user = { ...Schema.fromRow(prof), email };
+    if (!Store.get('users', userId)) Store.all('users').push(user);
     return { user, isNew };
   },
 
@@ -439,7 +760,8 @@ const Auth = {
     };
   },
 
-  logout() {
+  async logout() {
+    if (Backend.remote) { await Backend.sb.auth.signOut(); Auth._uid = null; return; }
     localStorage.removeItem(CONFIG.sessionKey);
     sessionStorage.removeItem(CONFIG.sessionKey);
   },
@@ -593,6 +915,16 @@ const Social = {
     const t = Store.get('trades', tradeId); if (!t) return;
     const likes = new Set(t.likes || []);
     likes.has(me.id) ? likes.delete(me.id) : likes.add(me.id);
+    if (Backend.remote) {
+      // Un trader ne peut pas modifier le trade d'un autre (RLS) : la fonction SQL
+      // toggle_like le fait côté serveur, le cache est mis à jour tout de suite.
+      Store.update('trades', tradeId, { likes: [...likes] }, { remote: false });
+      Backend.sb.rpc('toggle_like', { p_trade: tradeId }).then(({ data, error }) => {
+        if (error) UI.toast('J\'aime : ' + error.message, 'err');
+        else if (Array.isArray(data)) Store.update('trades', tradeId, { likes: data }, { remote: false });
+      });
+      return;
+    }
     Store.update('trades', tradeId, { likes: [...likes] });
   },
   comment(tradeId, text) {
@@ -1117,8 +1449,9 @@ const Seed = {
     const LESSONS = ['Attendre la confirmation.', 'Respecter la taille de position.', 'Ne pas déplacer le stop.', 'Bonne patience, à reproduire.', 'Éviter de trader pendant les news.', ''];
     const TAGS = ['plan', 'londres', 'new-york', 'asie', 'news', 'erreur', 'a-revoir', 'top'];
 
-    // Administrateur
-    Store.insert('users', Auth.newUser(CONFIG.adminEmails[0], {
+    // Administrateur de démo (mode navigateur uniquement : avec Supabase,
+    // l'admin est un vrai compte déclaré dans la table admin_emails)
+    if (!Backend.remote) Store.insert('users', Auth.newUser(CONFIG.adminEmails[0], {
       name: 'Administrateur', role: 'admin', status: 'active', public: false, color: '#f0b90b',
       initialCapital: 5000, startDate: start, createdAt: start,
     }));
@@ -1176,7 +1509,7 @@ const Seed = {
     // Quelques commentaires
     const someTrades = Store.where('trades', t => t.public).slice(-40);
     [['Belle exécution, le stop était bien placé 👌', 0], ['Pourquoi pas une sortie partielle ici ?', 4], ['Même analyse que toi sur ce niveau !', 2]]
-      .forEach(([text, ui], i) => Store.insert('comments', { tradeId: someTrades[i * 7]?.id, userId: users[ui].id, text, createdAt: Date.now() - (i + 1) * 3600e3 }));
+      .forEach(([text, ui], i) => someTrades[i * 7] && Store.insert('comments', { tradeId: someTrades[i * 7].id, userId: users[ui].id, text, createdAt: Date.now() - (i + 1) * 3600e3 }));
 
     // Formations
     const courses = [
@@ -1209,6 +1542,17 @@ const Seed = {
   },
 };
 
-/* Démarrage du noyau */
-Store.init();
-UI.applyTheme();
+/* =====================================================================
+   DÉMARRAGE DU NOYAU
+   ---------------------------------------------------------------------
+   `Ready` est une promesse résolue quand les données sont chargées
+   (Supabase ou navigateur). js.js et trader.js attendent Ready.
+   En cas d'échec, UI.fatal() affiche l'erreur dans la page.
+   ===================================================================== */
+UI.fatal = (el, err) => {
+  console.error(err);
+  if (el) el.innerHTML = `<div class="empty-state"><div class="big">⚠️</div><h2>Impossible de charger les données</h2>
+    <p>${UI.esc(err.message || err)}</p><p class="small">Base de données : ${UI.esc(Backend.label())}</p>
+    <button class="btn btn-primary" onclick="location.reload()">Réessayer</button></div>`;
+};
+const Ready = Store.init().then(() => UI.applyTheme());

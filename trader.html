@@ -32,17 +32,19 @@
           <a class="btn btn-primary btn-sm" href="#/nouveau">+ Nouveau trade</a>
         </div>
       </header>
-      <main class="view" id="view" aria-live="polite"></main>
+      <main class="view" id="view" aria-live="polite"><div class="loading">Chargement…</div></main>
     </div>
   </div>
 
   <!--
     Ordre de chargement :
+      0. supabase-js → client officiel Supabase (CDN)
       1. configs.js  → noyau partagé (données, auth, stats, graphiques)
       2. trader.js   → espace trader (déclare App + les vues du trader)
       3. admin.js    → ajoute les vues d'administration (si rôle admin)
-    Le routeur démarre ensuite automatiquement (DOMContentLoaded).
+    Le routeur démarre quand les données sont chargées (promesse Ready).
   -->
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="configs.js"></script>
   <script src="trader.js"></script>
   <script src="admin.js"></script>

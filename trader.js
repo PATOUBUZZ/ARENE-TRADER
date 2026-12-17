@@ -88,7 +88,8 @@ const App = (() => {
         ${items.map(r => {
           const active = path === r.path || (r.activeFor && r.activeFor.test(path));
           const n = r.badge ? r.badge() : 0;
-          return `<a href="${r.href || '#' + r.path}" class="${active ? 'active' : ''}"><span class="nav-ico">${r.icon || '•'}</span>${r.nav}${n ? `<span class="badge">${n}</span>` : ''}</a>`;
+          const href = typeof r.href === 'function' ? r.href() : r.href || '#' + r.path;
+          return `<a href="${href}" class="${active ? 'active' : ''}"><span class="nav-ico">${r.icon || '•'}</span>${r.nav}${n ? `<span class="badge">${n}</span>` : ''}</a>`;
         }).join('')}</div>`).join('');
   }
 
@@ -116,7 +117,7 @@ const App = (() => {
       route(false);
     }, 300));
 
-    $('#logout').onclick = () => { Store.log('Déconnexion'); Auth.logout(); location.href = 'index.html'; };
+    $('#logout').onclick = async () => { Store.log('Déconnexion'); await Store.flush(); await Auth.logout(); location.href = 'index.html'; };
     $('#menu-btn').onclick = () => { $('#sidebar').classList.add('open'); $('#side-overlay').classList.add('show'); };
     $('#side-overlay').onclick = closeMenu;
     route(true);
@@ -634,19 +635,19 @@ function viewImport(view) {
       <p class="muted">Chaque requête doit contenir votre clé API personnelle. Ne la partagez jamais.</p>
       <div class="api-key"><code id="api-key">${esc(me.apiKey)}</code><button class="btn btn-ghost btn-sm" id="copy-key">Copier</button><button class="btn btn-danger btn-sm" id="regen-key">Régénérer</button></div>
       <div class="grid-2">
-        <div><h4>Envoyer un trade fermé</h4><pre class="code">POST ${esc(CONFIG.apiBaseUrl)}/v1/ingest
+        <div><h4>Envoyer un trade fermé</h4><pre class="code">POST ${esc(Backend.ingestUrl)}
 Content-Type: application/json
 
 ${esc(exampleTrade)}</pre></div>
-        <div><h4>Synchroniser le solde (ex. chaque soir)</h4><pre class="code">POST ${esc(CONFIG.apiBaseUrl)}/v1/ingest
+        <div><h4>Synchroniser le solde (ex. chaque soir)</h4><pre class="code">POST ${esc(Backend.ingestUrl)}
 
 ${esc(exampleBalance)}</pre>
-          <h4>Exemple cURL</h4><pre class="code">curl -X POST ${esc(CONFIG.apiBaseUrl)}/v1/ingest \\
+          <h4>Exemple cURL</h4><pre class="code">curl -X POST ${esc(Backend.ingestUrl)} \\
   -H "Content-Type: application/json" \\
   -d '{"apiKey":"${esc(me.apiKey)}","type":"balance","balance":12450.8}'</pre></div>
       </div>
-      <h4>🧪 Testeur de webhook (simulation locale)</h4>
-      <p class="muted small">Collez un JSON et envoyez-le : il est traité par exactement la même logique que le futur serveur.</p>
+      <h4>🧪 Testeur de webhook ${Backend.remote ? '(envoi réel à la fonction Supabase « ingest »)' : '(simulation locale)'}</h4>
+      <p class="muted small">${Backend.remote ? 'Le JSON est envoyé à l\'adresse ci-dessus, exactement comme le ferait votre plateforme de trading.' : 'Collez un JSON et envoyez-le : il est traité par la même logique que la fonction serveur.'}</p>
       <textarea class="input code-input" id="hook" rows="9">${esc(exampleTrade)}</textarea>
       <div class="row" style="margin-top:10px"><button class="btn btn-primary" id="send-hook">Envoyer</button><button class="btn btn-ghost btn-sm" data-ex="trade">Exemple trade</button><button class="btn btn-ghost btn-sm" data-ex="balance">Exemple solde</button></div>
     </section>`;
@@ -723,9 +724,21 @@ ${esc(exampleBalance)}</pre>
     Store.update('users', me.id, { apiKey: 'ta_' + uid() + uid() }); App.route(false);
   };
   $$('[data-ex]', view).forEach(b => b.onclick = () => $('#hook', view).value = b.dataset.ex === 'trade' ? exampleTrade.replace(/"date": "[^"]+"/, `"date": "${new Date().toISOString()}"`) : exampleBalance);
-  $('#send-hook', view).onclick = () => {
-    try { const r = Ingest.handle($('#hook', view).value); UI.toast('✔ Reçu : ' + JSON.stringify(r), 'ok', 5000); }
-    catch (err) { UI.toast('✖ ' + err.message, 'err', 5000); }
+  $('#send-hook', view).onclick = async () => {
+    try {
+      let r;
+      if (Backend.remote) {
+        // Appel réel de la fonction Edge (supabase/functions/ingest)
+        const res = await fetch(Backend.ingestUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', apikey: CONFIG.supabase.anonKey, Authorization: 'Bearer ' + CONFIG.supabase.anonKey },
+          body: $('#hook', view).value,
+        });
+        r = await res.json().catch(() => ({ error: `Réponse invalide (HTTP ${res.status})` }));
+        if (!res.ok || r.error) throw new Error(r.error || `HTTP ${res.status}`);
+      } else r = Ingest.handle($('#hook', view).value);
+      UI.toast('✔ Reçu : ' + JSON.stringify(r), 'ok', 5000);
+    } catch (err) { UI.toast('✖ ' + (err.message === 'Failed to fetch' ? 'Fonction « ingest » injoignable : est-elle déployée ?' : err.message), 'err', 6000); }
   };
 }
 
@@ -856,6 +869,13 @@ function viewSettings(view, { query }) {
   $('#del-account', view).onclick = async () => {
     if (!(await UI.confirm('Supprimer définitivement votre compte et toutes vos données ?', { ok: 'Supprimer mon compte', danger: true }))) return;
     myTrades().forEach(t => (t.images || []).forEach(Images.remove));
+    if (Backend.remote) {
+      // Supabase : la fonction SQL supprime le compte de connexion et, en cascade, toutes les données
+      await Store.flush();
+      const { error } = await Backend.sb.rpc('delete_my_account');
+      if (error) return UI.toast('Suppression impossible : ' + error.message, 'err', 6000);
+      await Auth.logout(); location.href = 'index.html'; return;
+    }
     const tradeIds = new Set(myTrades().map(t => t.id));
     Store.batch(() => {
       Store.removeWhere('trades', t => t.userId === me.id);
@@ -879,9 +899,9 @@ App.register({ path: '/trade/:id', title: 'Modifier le trade', render: viewTrade
 App.register({ path: '/journal', title: 'Mon journal', render: viewJournal, nav: 'Mon journal', icon: '📓', activeFor: /^\/trade\// });
 App.register({ path: '/capital', title: 'Suivi du capital', render: viewCapital, nav: 'Capital', icon: '💰' });
 App.register({ path: '/defis', title: 'Mes affrontements', render: viewBattles, nav: 'Affrontements', icon: '⚔️', group: 'Communauté' });
-App.register({ path: '/profil', title: 'Profil public', render: () => {}, nav: 'Mon profil public', icon: '🌐', group: 'Communauté', href: 'index.html#/trader/' + (Auth.current()?.id || '') });
+App.register({ path: '/profil', title: 'Profil public', render: () => {}, nav: 'Mon profil public', icon: '🌐', group: 'Communauté', href: () => 'index.html#/trader/' + (App.me()?.id || '') });
 App.register({ path: '/import', title: 'Import, export & automatisation', render: viewImport, nav: 'Import & API', icon: '🔄', group: 'Outils', live: false });
 App.register({ path: '/reglages', title: 'Réglages', render: viewSettings, nav: 'Réglages', icon: '⚙️', group: 'Outils', live: false });
 
-// Démarrage une fois admin.js chargé (il ajoute ses pages avant ce moment)
-document.addEventListener('DOMContentLoaded', App.start);
+// Démarrage une fois admin.js chargé (DOMContentLoaded) ET les données prêtes (Ready)
+document.addEventListener('DOMContentLoaded', () => Ready.then(App.start).catch(err => UI.fatal($('#view'), err)));

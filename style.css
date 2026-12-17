@@ -175,6 +175,9 @@ table, .kpi b, .num, .rl-val { font-variant-numeric: tabular-nums; }
 .rank-2 { background: linear-gradient(135deg, #e3e8f0, #a3adbd); color: #263040; }
 .rank-3 { background: linear-gradient(135deg, #f0b48a, #b4693a); color: #3a1c08; }
 
+.loading { padding: 80px 20px; text-align: center; color: var(--muted); }
+.loading::before { content: ""; display: block; width: 34px; height: 34px; margin: 0 auto 14px; border-radius: 50%; border: 3px solid var(--border); border-top-color: var(--accent); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .empty-state { text-align: center; padding: 60px 20px; color: var(--muted); }
 .empty-state .big, .locked .big { font-size: 48px; margin-bottom: 8px; }
 .empty-state h2 { color: var(--text); margin-bottom: 8px; }

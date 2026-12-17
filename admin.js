@@ -27,9 +27,18 @@
   const userName = id => Store.get('users', id)?.name || '—';
 
   /** Supprime un utilisateur et toutes ses données */
-  function purgeUser(id) {
+  async function purgeUser(id) {
     const trades = Store.where('trades', t => t.userId === id);
     trades.forEach(t => (t.images || []).forEach(Images.remove));
+    if (Backend.remote) {
+      // Supabase : la fonction SQL supprime le profil (cascade sur trades, capital,
+      // commentaires…), le retire des affrontements et supprime son compte de connexion.
+      await Store.flush();
+      const { error } = await Backend.sb.rpc('admin_delete_user', { p_user: id });
+      if (error) return UI.toast('Suppression impossible : ' + error.message, 'err', 6000);
+      await Store.reload();
+      return;
+    }
     const tradeIds = new Set(trades.map(t => t.id));
     Store.batch(() => {
       Store.removeWhere('trades', t => t.userId === id);
@@ -64,7 +73,7 @@
         ${kpi('Avec captures', withImg)}
         ${kpi('Commentaires', Store.all('comments').length)}
         ${kpi('Affrontements', Store.all('battles').length, '', pendingBattles.length ? `${pendingBattles.length} à valider` : '')}
-        ${kpi('Stockage', Store.sizeKB() + ' Ko', '', 'hors images')}
+        ${kpi('Base de données', Backend.remote ? 'Supabase' : 'Navigateur', '', Backend.remote ? 'partagée, temps réel' : `démo · ${Store.sizeKB()} Ko`)}
       </div>
       <section class="card"><h2>📈 Croissance de la plateforme</h2>
         <canvas class="chart" id="growth"></canvas></section>
@@ -91,7 +100,7 @@
       const t = e.target.closest('button'); if (!t) return;
       const d = t.dataset;
       if (d.approve) { Store.update('users', d.approve, { status: 'active' }); Store.log('Compte validé', userName(d.approve)); UI.toast('Compte validé', 'ok'); }
-      else if (d.refuse && await UI.confirm('Refuser et supprimer cette demande ?', { danger: true, ok: 'Refuser' })) { Store.log('Compte refusé', userName(d.refuse)); purgeUser(d.refuse); }
+      else if (d.refuse && await UI.confirm('Refuser et supprimer cette demande ?', { danger: true, ok: 'Refuser' })) { Store.log('Compte refusé', userName(d.refuse)); await purgeUser(d.refuse); }
       else if (d.approveb) { Store.update('battles', d.approveb, { approved: true }); Store.log('Affrontement publié'); UI.toast('Affrontement publié', 'ok'); }
       else if (d.refuseb && await UI.confirm('Refuser cet affrontement ?', { danger: true, ok: 'Refuser' })) Store.remove('battles', d.refuseb);
     });
@@ -160,7 +169,7 @@
         case 'ban': if (await UI.confirm(`Suspendre ${u.name} ? Son profil et ses trades seront masqués.`, { danger: true, ok: 'Suspendre' })) { Store.update('users', id, { status: 'banned' }); Store.log('Compte suspendu', u.email); } break;
         case 'unban': Store.update('users', id, { status: 'active' }); Store.log('Compte réactivé', u.email); break;
         case 'role': Store.update('users', id, { role: u.role === 'admin' ? 'trader' : 'admin' }); Store.log('Rôle modifié', `${u.email} → ${u.role === 'admin' ? 'trader' : 'admin'}`); break;
-        case 'delete': if (await UI.confirm(`Supprimer définitivement ${u.name} et toutes ses données ?`, { danger: true, ok: 'Supprimer' })) { Store.log('Compte supprimé', u.email); purgeUser(id); } break;
+        case 'delete': if (await UI.confirm(`Supprimer définitivement ${u.name} et toutes ses données ?`, { danger: true, ok: 'Supprimer' })) { Store.log('Compte supprimé', u.email); await purgeUser(id); } break;
       }
       draw();
     });
@@ -279,7 +288,7 @@
       else if (d.up || d.down) {
         const id = d.up || d.down, i = list.findIndex(c => c.id === id), j = d.up ? i - 1 : i + 1;
         [list[i], list[j]] = [list[j], list[i]];
-        Store.batch(() => list.forEach((c, k) => { c.order = k; }));
+        Store.batch(() => list.forEach((c, k) => { if (c.order !== k) Store.update('courses', c.id, { order: k }); }));
       }
     });
   }
@@ -437,6 +446,10 @@
      =================================================================== */
   function viewData(view) {
     view.innerHTML = `
+      <section class="card info-card"><h3>🔌 Base de données : ${esc(Backend.label())}</h3>
+        <p class="muted small">${Backend.remote
+          ? 'Données partagées entre tous les visiteurs, protégées par les règles RLS. Les captures sont dans le bucket Storage « ' + esc(CONFIG.supabase.bucket) + ' ».'
+          : 'Mode démo : les données restent dans ce navigateur. Renseignez CONFIG.supabase dans configs.js pour passer sur Supabase (voir README).'}</p></section>
       <div class="grid-3">
         <section class="card"><h3>⬇ Sauvegarde complète</h3><p class="muted small">Toutes les données (hors images) au format JSON.</p><button class="btn btn-primary" id="d-export">Télécharger la sauvegarde</button></section>
         <section class="card"><h3>⬆ Restaurer une sauvegarde</h3><p class="muted small">Remplace toutes les données actuelles.</p><input type="file" id="d-import" accept=".json,application/json" class="input file-input"></section>
@@ -458,16 +471,25 @@
     $('#d-import', view).onchange = async e => {
       const file = e.target.files[0]; if (!file) return;
       if (!(await UI.confirm('Remplacer TOUTES les données par cette sauvegarde ?', { danger: true, ok: 'Restaurer' }))) { e.target.value = ''; return; }
-      try { Store.importAll(await file.text()); UI.toast('Sauvegarde restaurée', 'ok'); setTimeout(() => location.reload(), 600); }
-      catch (err) { UI.toast(err.message, 'err'); }
+      try { UI.toast('Restauration en cours…'); await Store.importAll(await file.text()); UI.toast('Sauvegarde restaurée', 'ok'); setTimeout(() => location.reload(), 800); }
+      catch (err) { UI.toast(err.message, 'err', 6000); }
     };
     $('#d-demo', view).onclick = async () => {
-      if (!(await UI.confirm('Remplacer toutes les données par les données de démonstration ? Vous serez déconnecté.', { danger: true, ok: 'Réinitialiser' }))) return;
-      await Images.clear(); Store.resetDemo(); Auth.logout(); location.href = 'index.html#/connexion';
+      const msg = Backend.remote
+        ? 'Remplacer toutes les données Supabase par les données de démonstration ? Les traders (non admin) et leurs données seront supprimés.'
+        : 'Remplacer toutes les données par les données de démonstration ? Vous serez déconnecté.';
+      if (!(await UI.confirm(msg, { danger: true, ok: 'Réinitialiser' }))) return;
+      try {
+        UI.toast('Réinitialisation en cours…');
+        await Images.clear(); await Store.resetDemo();
+        if (Backend.remote) { UI.toast('Données de démonstration chargées', 'ok'); App.route(false); }
+        else { await Auth.logout(); location.href = 'index.html#/connexion'; }
+      } catch (err) { UI.toast(err.message, 'err', 6000); }
     };
     $('#d-clear', view).onclick = async () => {
       if (!(await UI.confirm('Supprimer tous les traders, trades, formations et affrontements ? (Les administrateurs sont conservés.)', { danger: true, ok: 'Tout vider' }))) return;
-      await Images.clear(); Store.clearAll(); Store.log('Plateforme vidée'); UI.toast('Plateforme vidée', 'ok'); App.route(false);
+      try { await Images.clear(); await Store.clearAll(); Store.log('Plateforme vidée'); UI.toast('Plateforme vidée', 'ok'); App.route(false); }
+      catch (err) { UI.toast(err.message, 'err', 6000); }
     };
     drawLogs();
   }

@@ -503,41 +503,48 @@ const Site = (() => {
           <p class="muted">Pas de mot de passe : saisissez votre e-mail, vous recevrez un <b>code à usage unique</b>. Si vous n'avez pas de compte, il sera créé automatiquement.</p>
           <form id="login-form" class="form">
             <label class="field"><span>Adresse e-mail</span><input class="input" type="email" name="email" required autocomplete="email" placeholder="vous@exemple.com" value="${esc(L.email)}"></label>
-            <label class="check"><input type="checkbox" name="remember" ${L.remember ? 'checked' : ''}> Rester connecté ${CONFIG.sessionDays} jours</label>
+            ${Backend.remote ? '' : `<label class="check"><input type="checkbox" name="remember" ${L.remember ? 'checked' : ''}> Rester connecté ${CONFIG.sessionDays} jours</label>`}
             <button class="btn btn-primary btn-lg btn-block">Recevoir mon code</button>
           </form>
-          <div class="demo-accounts"><p class="small muted">Comptes de démonstration :</p>
-            ${['admin@tradearena.local', 'alex@demo.local', 'sarah@demo.local', 'moussa@demo.local'].map(e => `<button class="chip" data-demo="${e}">${e}</button>`).join('')}</div>
+          ${Backend.remote ? '' : `<div class="demo-accounts"><p class="small muted">Mode démo (données dans ce navigateur) : comptes d'essai</p>
+            ${['admin@tradearena.local', 'alex@demo.local', 'sarah@demo.local', 'moussa@demo.local'].map(e => `<button class="chip" data-demo="${e}">${e}</button>`).join('')}</div>`}
         </div>`;
       $$('[data-demo]', app).forEach(b => b.onclick = () => { $('[name=email]', app).value = b.dataset.demo; });
-      $('#login-form').onsubmit = e => {
+      $('#login-form').onsubmit = async e => {
         e.preventDefault();
-        L.email = e.target.email.value; L.remember = e.target.remember.checked;
-        try { L.code = Auth.requestCode(L.email); L.step = 'code'; render(); }
-        catch (err) { UI.toast(err.message, 'err', 5000); }
+        const btn = $('button.btn-primary', e.target);
+        L.email = e.target.email.value; L.remember = e.target.remember ? e.target.remember.checked : true;
+        btn.disabled = true; btn.textContent = 'Envoi du code…';
+        try { L.code = await Auth.requestCode(L.email); L.step = 'code'; render(); }
+        catch (err) { UI.toast(err.message, 'err', 6000); btn.disabled = false; btn.textContent = 'Recevoir mon code'; }
       };
     } else {
       app.innerHTML = `
         <div class="auth-box card">
           <h1>Saisissez votre code</h1>
-          <p class="muted">Un code à ${CONFIG.otpLength} chiffres a été envoyé à <b>${esc(L.email)}</b>. Il expire dans 10 minutes.</p>
-          <div class="demo-inbox"><span class="small">📬 Boîte de réception de démonstration</span><p>Votre code TradeArena : <b class="otp">${esc(L.code)}</b></p><small class="muted">En production, ce code est envoyé par e-mail et n'apparaît jamais ici.</small></div>
+          <p class="muted">Un code a été envoyé à <b>${esc(L.email)}</b>. Il est valable quelques minutes.</p>
+          ${L.code
+            ? `<div class="demo-inbox"><span class="small">📬 Boîte de réception de démonstration</span><p>Votre code TradeArena : <b class="otp">${esc(L.code)}</b></p><small class="muted">Mode démo : avec Supabase, ce code est envoyé par e-mail et n'apparaît jamais ici.</small></div>`
+            : `<div class="demo-inbox"><span class="small">📬 Consultez votre boîte mail</span><p class="small">Copiez le code reçu (pensez à regarder dans les courriers indésirables).</p></div>`}
           <form id="code-form" class="form">
-            <input class="input otp-input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="${CONFIG.otpLength}" placeholder="••••••" required autofocus>
+            <input class="input otp-input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="••••••" required>
             <button class="btn btn-primary btn-lg btn-block">Se connecter</button>
           </form>
           <div class="row between small"><button class="link" id="resend">Renvoyer un code</button><button class="link" id="change">Changer d'adresse</button></div>
         </div>`;
-      $('#code-form').onsubmit = e => {
+      $('#code-form').onsubmit = async e => {
         e.preventDefault();
+        const btn = $('button', e.target);
+        btn.disabled = true; btn.textContent = 'Vérification…';
         try {
-          const { user, isNew } = Auth.verify(L.email, e.target.code.value, L.remember);
+          const { user, isNew } = await Auth.verify(L.email, e.target.code.value, L.remember);
           Store.log('Connexion', user.email);
+          await Store.flush();
           state.login = { step: 'email', email: '', code: '', remember: true };
           location.href = isNew ? 'trader.html#/reglages?bienvenue=1' : user.role === 'admin' ? 'trader.html#/admin' : 'trader.html';
-        } catch (err) { UI.toast(err.message, 'err', 5000); }
+        } catch (err) { UI.toast(err.message, 'err', 6000); btn.disabled = false; btn.textContent = 'Se connecter'; }
       };
-      $('#resend').onclick = () => { try { L.code = Auth.requestCode(L.email); UI.toast('Nouveau code envoyé', 'ok'); render(); } catch (err) { UI.toast(err.message, 'err'); } };
+      $('#resend').onclick = async () => { try { L.code = await Auth.requestCode(L.email); UI.toast('Nouveau code envoyé', 'ok'); render(); } catch (err) { UI.toast(err.message, 'err', 6000); } };
       $('#change').onclick = () => { L.step = 'email'; render(); };
       $('[name=code]', app).focus();
     }
@@ -561,7 +568,10 @@ const Site = (() => {
       if (tr) return UI.tradeDetail(tr.dataset.trade);
       const row = e.target.closest('[data-href]');
       if (row) return location.hash = row.dataset.href;
-      if (e.target.closest('[data-logout]')) { Store.log('Déconnexion'); Auth.logout(); UI.toast('Vous êtes déconnecté'); render(); }
+      if (e.target.closest('[data-logout]')) (async () => {
+        Store.log('Déconnexion'); await Store.flush(); await Auth.logout();
+        UI.toast('Vous êtes déconnecté'); render();
+      })();
     });
     document.addEventListener('keydown', e => {
       if (e.key === 'Enter' && e.target.matches('[data-trade]')) UI.tradeDetail(e.target.dataset.trade);
@@ -578,4 +588,5 @@ const Site = (() => {
   return { start, render };
 })();
 
-Site.start();
+// Démarrage quand les données (Supabase ou navigateur) sont chargées
+Ready.then(Site.start).catch(err => UI.fatal($('#app'), err));
