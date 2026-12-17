@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Mon espace — TradeArena</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="trader.css">
+</head>
+<body class="app-body">
+
+  <div class="app">
+    <!-- ===== Barre latérale (menu construit par trader.js / admin.js) ===== -->
+    <aside class="sidebar" id="sidebar">
+      <a href="index.html" class="brand"><i class="brand-logo"></i><span id="site-name">TradeArena</span></a>
+      <div class="side-user" id="side-user"></div>
+      <nav class="side-nav" id="side-nav"></nav>
+      <div class="side-foot">
+        <a href="index.html" class="side-link">🌐 Voir le site public</a>
+        <button class="side-link" id="logout">⎋ Déconnexion</button>
+      </div>
+    </aside>
+    <div class="side-overlay" id="side-overlay"></div>
+
+    <!-- ===== Zone principale ===== -->
+    <div class="main">
+      <header class="app-top">
+        <button class="icon-btn menu-btn" id="menu-btn" aria-label="Menu">☰</button>
+        <h1 id="page-title">Tableau de bord</h1>
+        <div class="app-top-actions">
+          <span class="sync-dot" id="sync-dot" title="Données synchronisées">● Synchronisé</span>
+          <a class="btn btn-primary btn-sm" href="#/nouveau">+ Nouveau trade</a>
+        </div>
+      </header>
+      <main class="view" id="view" aria-live="polite"></main>
+    </div>
+  </div>
+
+  <!--
+    Ordre de chargement :
+      1. configs.js  → noyau partagé (données, auth, stats, graphiques)
+      2. trader.js   → espace trader (déclare App + les vues du trader)
+      3. admin.js    → ajoute les vues d'administration (si rôle admin)
+    Le routeur démarre ensuite automatiquement (DOMContentLoaded).
+  -->
+  <script src="configs.js"></script>
+  <script src="trader.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>

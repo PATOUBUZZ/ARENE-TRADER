@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="fr" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="TradeArena — journal de trading, suivi de capital, formations et affrontements entre traders.">
+  <title>TradeArena — Journal de trading & Arène des traders</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body class="public">
+
+  <!-- ===== En-tête du site public ===== -->
+  <header class="site-header">
+    <a href="#/" class="brand"><i class="brand-logo"></i><span id="site-name">TradeArena</span></a>
+    <button class="icon-btn nav-toggle" id="nav-toggle" aria-label="Menu">☰</button>
+    <nav class="site-nav" id="site-nav">
+      <a href="#/" data-nav="home">Accueil</a>
+      <a href="#/classement" data-nav="classement">Classement</a>
+      <a href="#/arene" data-nav="arene">⚔️ Arène</a>
+      <a href="#/journaux" data-nav="journaux">Journaux</a>
+      <a href="#/formations" data-nav="formations">Formations</a>
+    </nav>
+    <div class="header-auth" id="auth-slot"></div>
+  </header>
+
+  <!-- ===== Bandeau défilant : cours + annonces ===== -->
+  <div class="ticker" id="ticker" hidden></div>
+
+  <!-- ===== Bannière de maintenance ===== -->
+  <div class="maintenance" id="maintenance" hidden></div>
+
+  <!-- ===== Contenu chargé dynamiquement par js.js ===== -->
+  <main id="app" class="container" aria-live="polite"></main>
+
+  <footer class="site-footer">
+    <span>© <span id="year"></span> TradeArena · Journal de trading & compétition de gestion du capital</span>
+    <span class="muted">Le trading comporte des risques de perte en capital. Les performances passées ne préjugent pas des performances futures.</span>
+  </footer>
+
+  <!-- Ordre de chargement : noyau partagé, puis logique du site public -->
+  <script src="configs.js"></script>
+  <script src="js.js"></script>
+</body>
+</html>
