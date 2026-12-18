@@ -14,9 +14,10 @@
      #/admin/reglages      Réglages du site (inscriptions, maintenance, score…)
      #/admin/donnees       Sauvegarde / restauration / réinitialisation + journal d'activité
 
-   ⚠️ En mode démo, la protection admin est faite côté navigateur.
-   En production, chaque action doit être vérifiée par le serveur
-   (règles RLS Supabase ou middleware Node — voir README).
+   🔒 En ligne, CHAQUE action admin est revérifiée par le serveur
+   (src/rules.js : rôle admin issu de la variable ADMIN_EMAILS ou de la
+   base). Masquer ce menu ne suffirait pas à protéger les données.
+   En mode démo, la protection est faite côté navigateur.
    Dépend de : configs.js, trader.js (App, kpi)
    ===================================================================== */
 'use strict';
@@ -28,26 +29,16 @@
 
   /** Supprime un utilisateur et toutes ses données */
   async function purgeUser(id) {
-    const trades = Store.where('trades', t => t.userId === id);
-    trades.forEach(t => (t.images || []).forEach(Images.remove));
     if (Backend.remote) {
-      // Supabase : la fonction SQL supprime le profil (cascade sur trades, capital,
-      // commentaires…), le retire des affrontements et supprime son compte de connexion.
+      // Serveur : supprime le compte (cascade SQL sur trades, capital, commentaires,
+      // sessions), le retire des affrontements (trigger) et efface ses captures R2.
       await Store.flush();
-      const { error } = await Backend.sb.rpc('admin_delete_user', { p_user: id });
-      if (error) return UI.toast('Suppression impossible : ' + error.message, 'err', 6000);
+      try { await Backend.api('admin/users/' + encodeURIComponent(id), { method: 'DELETE' }); }
+      catch (err) { return UI.toast('Suppression impossible : ' + err.message, 'err', 6000); }
       await Store.reload();
       return;
     }
-    const tradeIds = new Set(trades.map(t => t.id));
-    Store.batch(() => {
-      Store.removeWhere('trades', t => t.userId === id);
-      Store.removeWhere('cashflows', c => c.userId === id);
-      Store.removeWhere('comments', c => c.userId === id || tradeIds.has(c.tradeId));
-      Store.all('battles').forEach(b => { b.participants = b.participants.filter(p => p !== id); });
-      Store.removeWhere('battles', b => b.participants.length < 2);
-      Store.remove('users', id);
-    });
+    purgeLocalUser(id);
   }
 
   /* ===================================================================
@@ -73,7 +64,7 @@
         ${kpi('Avec captures', withImg)}
         ${kpi('Commentaires', Store.all('comments').length)}
         ${kpi('Affrontements', Store.all('battles').length, '', pendingBattles.length ? `${pendingBattles.length} à valider` : '')}
-        ${kpi('Base de données', Backend.remote ? 'Supabase' : 'Navigateur', '', Backend.remote ? 'partagée, temps réel' : `démo · ${Store.sizeKB()} Ko`)}
+        ${kpi('Base de données', Backend.remote ? 'Neon' : 'Navigateur', '', Backend.remote ? 'PostgreSQL partagé' : `démo · ${Store.sizeKB()} Ko`)}
       </div>
       <section class="card"><h2>📈 Croissance de la plateforme</h2>
         <canvas class="chart" id="growth"></canvas></section>
@@ -365,8 +356,14 @@
       <div class="grid-2">
         <form class="card form" id="tk-form"><h2>📈 Cours affichés</h2>
           <label class="check"><input type="checkbox" name="tickerEnabled" ${st.tickerEnabled ? 'checked' : ''}> Afficher le bandeau sur le site public</label>
-          <label class="field"><span>Symboles et prix de référence</span><textarea name="tickerSymbols" rows="5">${esc(st.tickerSymbols)}</textarea>
-            <small>Format : <code>SYMBOLE:prix</code> séparés par des virgules. Les variations sont simulées autour de ce prix (voir README pour brancher des cours réels).</small></label>
+          <label class="field"><span>Symboles (cours réels)</span><textarea name="tickerSymbols" rows="4">${esc(Ticker.symbols(st.tickerSymbols).join(', '))}</textarea>
+            <small>Séparés par des virgules, ex. <code>BTC/USD, ETH/EUR, EUR/USD, USD/XOF, XAU/USD</code>. Les cours sont réels et rafraîchis toutes les ${CONFIG.quotesRefreshSeconds} s.</small></label>
+          <div class="sources small">
+            <p><b>🪙 Cryptos</b> (BTC, ETH, SOL, BNB, XRP, ADA, DOGE, AVAX, DOT, LTC, TRX, LINK, TON, SHIB… en /USD ou /EUR) : CoinGecko, secours Binance. Variation sur 24 h. <span class="tag tag-long">gratuit</span></p>
+            <p><b>💱 Forex</b> (EUR/USD, GBP/USD, USD/JPY, USD/XOF…) : taux officiels de la Banque centrale européenne, 1 mise à jour par jour ouvré (~16 h). XOF = parité fixe 655,957 / EUR. <span class="tag tag-long">gratuit</span> Pour du Forex en temps réel : variable <code>FOREX_SOURCE=twelvedata</code> + clé Twelve Data.</p>
+            <p><b>🥇 Or, indices, actions</b> (XAU/USD, US30, NAS100, SPX500, AAPL…) : Twelve Data, nécessite la clé <code>TWELVEDATA_API_KEY</code> côté serveur ${Backend.remote ? '' : '(mode en ligne uniquement)'}. Sans clé, XAU/USD est estimé via le jeton PAXG. Certains indices exigent un plan Twelve Data payant.</p>
+            <p class="muted">Survolez un cours dans le bandeau pour voir sa source. « — » = cours indisponible.</p>
+          </div>
           <button class="btn btn-primary">Enregistrer</button></form>
         <section class="card"><h2>📣 Annonces</h2>
           <form class="comment-form" id="ann-form"><input name="text" placeholder="Nouvelle annonce…" maxlength="160" required><button class="btn btn-primary btn-sm">Ajouter</button></form>
@@ -376,7 +373,7 @@
     Ticker.mount($('#tk-preview', view));
     $('#tk-form', view).onsubmit = e => {
       e.preventDefault();
-      Store.setSettings({ tickerEnabled: e.target.tickerEnabled.checked, tickerSymbols: e.target.tickerSymbols.value.trim() });
+      Store.setSettings({ tickerEnabled: e.target.tickerEnabled.checked, tickerSymbols: Ticker.symbols(e.target.tickerSymbols.value).join(', ') });
       Store.log('Bandeau modifié'); UI.toast('Bandeau mis à jour', 'ok'); App.route(false);
     };
     $('#ann-form', view).onsubmit = e => {
@@ -448,8 +445,8 @@
     view.innerHTML = `
       <section class="card info-card"><h3>🔌 Base de données : ${esc(Backend.label())}</h3>
         <p class="muted small">${Backend.remote
-          ? 'Données partagées entre tous les visiteurs, protégées par les règles RLS. Les captures sont dans le bucket Storage « ' + esc(CONFIG.supabase.bucket) + ' ».'
-          : 'Mode démo : les données restent dans ce navigateur. Renseignez CONFIG.supabase dans configs.js pour passer sur Supabase (voir README).'}</p></section>
+          ? 'Données partagées entre tous les visiteurs, stockées dans Neon PostgreSQL. Toutes les écritures passent par l\'API Cloudflare qui vérifie les droits. Les captures sont dans Cloudflare R2 (liaison « IMAGES »). <a href="/api/health" target="_blank" rel="noopener">Vérifier la configuration du serveur ↗</a>'
+          : 'Mode démo : les données restent dans ce navigateur. Déployez le projet sur Cloudflare Pages avec une base Neon pour les partager (voir GUIDE-CLOUDFLARE-NEON.md).'}</p></section>
       <div class="grid-3">
         <section class="card"><h3>⬇ Sauvegarde complète</h3><p class="muted small">Toutes les données (hors images) au format JSON.</p><button class="btn btn-primary" id="d-export">Télécharger la sauvegarde</button></section>
         <section class="card"><h3>⬆ Restaurer une sauvegarde</h3><p class="muted small">Remplace toutes les données actuelles.</p><input type="file" id="d-import" accept=".json,application/json" class="input file-input"></section>
@@ -476,7 +473,7 @@
     };
     $('#d-demo', view).onclick = async () => {
       const msg = Backend.remote
-        ? 'Remplacer toutes les données Supabase par les données de démonstration ? Les traders (non admin) et leurs données seront supprimés.'
+        ? 'Remplacer toutes les données de la base Neon par les données de démonstration ? Les traders (non admin) et leurs données seront supprimés.'
         : 'Remplacer toutes les données par les données de démonstration ? Vous serez déconnecté.';
       if (!(await UI.confirm(msg, { danger: true, ok: 'Réinitialiser' }))) return;
       try {

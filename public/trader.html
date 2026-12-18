@@ -2,8 +2,15 @@
 <html lang="fr" data-theme="dark">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0f17">
+  <meta name="color-scheme" content="dark light">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="robots" content="noindex">
   <title>Mon espace — TradeArena</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%234c8dff'/%3E%3Cpath d='M6 22l6-7 5 4 9-10' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
   <link rel="stylesheet" href="trader.css">
 </head>
@@ -29,7 +36,7 @@
         <h1 id="page-title">Tableau de bord</h1>
         <div class="app-top-actions">
           <span class="sync-dot" id="sync-dot" title="Données synchronisées">● Synchronisé</span>
-          <a class="btn btn-primary btn-sm" href="#/nouveau">+ Nouveau trade</a>
+          <a class="btn btn-primary btn-sm" href="#/nouveau" aria-label="Nouveau trade">+ <span class="hide-xs">Nouveau trade</span></a>
         </div>
       </header>
       <main class="view" id="view" aria-live="polite"><div class="loading">Chargement…</div></main>
@@ -38,13 +45,11 @@
 
   <!--
     Ordre de chargement :
-      0. supabase-js → client officiel Supabase (CDN)
-      1. configs.js  → noyau partagé (données, auth, stats, graphiques)
+      1. configs.js  → noyau partagé (données via l'API /api, auth, stats, graphiques)
       2. trader.js   → espace trader (déclare App + les vues du trader)
       3. admin.js    → ajoute les vues d'administration (si rôle admin)
     Le routeur démarre quand les données sont chargées (promesse Ready).
   -->
-  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <script src="configs.js"></script>
   <script src="trader.js"></script>
   <script src="admin.js"></script>

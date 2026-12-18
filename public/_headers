@@ -1,0 +1,10 @@
+# En-têtes HTTP appliqués par Cloudflare Pages aux fichiers du site
+# (ce fichier n'est pas publié, il configure seulement le serveur)
+/*
+  X-Content-Type-Options: nosniff
+  X-Frame-Options: SAMEORIGIN
+  Referrer-Policy: strict-origin-when-cross-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+/trader.html
+  X-Robots-Tag: noindex

@@ -375,6 +375,30 @@ table, .kpi b, .num, .rl-val { font-variant-numeric: tabular-nums; }
   .hero h1 { font-size: 34px; }
   .podium { justify-content: center; }
 }
+/* Bandeau : flash quand un cours change + sources (admin) */
+.tk-item b { color: var(--text); }
+.tk-p { font-variant-numeric: tabular-nums; }
+.tk-item.flash-up .tk-p { animation: tkUp 1.2s; }
+.tk-item.flash-down .tk-p { animation: tkDown 1.2s; }
+@keyframes tkUp { 0%, 40% { color: var(--green); } }
+@keyframes tkDown { 0%, 40% { color: var(--red); } }
+.sources { display: grid; gap: 8px; margin: 4px 0 14px; padding: 12px; background: var(--panel2); border-radius: 10px; line-height: 1.5; }
+.sources p { margin: 0; }
+
+/* Zones sûres des téléphones à encoche (iPhone, Android récents) */
+body { padding-left: env(safe-area-inset-left); padding-right: env(safe-area-inset-right); }
+.site-footer { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
+/* Pas de surlignage bleu au toucher, cibles tactiles confortables */
+a, button, .btn, [data-trade], [data-href] { -webkit-tap-highlight-color: transparent; }
+@media (pointer: coarse) {
+  .btn, .icon-btn, .chip, .segmented button { min-height: 40px; }
+  input, select, textarea, .input { font-size: 16px !important; }   /* évite le zoom automatique sur iPhone */
+  .tk-track:hover { animation-play-state: running; }
+}
+/* Tableaux larges : défilement horizontal fluide au doigt */
+.table-wrap { -webkit-overflow-scrolling: touch; }
+.chart { touch-action: pan-y; }
+
 @media (max-width: 760px) {
   .site-header { padding: 0 14px; gap: 10px; }
   .nav-toggle { display: block; }
@@ -384,4 +408,27 @@ table, .kpi b, .num, .rl-val { font-variant-numeric: tabular-nums; }
   .container { padding: 18px 14px 40px; }
   .grid-3 { grid-template-columns: 1fr; }
   .chart-xl { height: 340px; }
+}
+/* ---------- Smartphones ---------- */
+@media (max-width: 560px) {
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .chart { height: 220px; }
+  .chart-xl { height: 300px; }
+  .hero h1 { font-size: 28px; }
+  .card { padding: 14px; border-radius: 12px; }
+  .ticker { height: 32px; font-size: 12px; }
+  .tk-label { padding: 0 10px; font-size: 10px; }
+  .tk-item, .tk-ann { padding: 0 14px; }
+  /* Fenêtres modales en plein écran */
+  .modal-backdrop { padding: 0; align-items: stretch; }
+  .modal, .modal.wide { max-width: none; min-height: 100%; border-radius: 0; border: 0; }
+  .modal-head { position: sticky; top: 0; background: var(--panel); z-index: 2; padding: calc(12px + env(safe-area-inset-top)) 16px 12px; }
+  .modal-body { padding: 16px 14px calc(24px + env(safe-area-inset-bottom)); }
+  .modal-actions { flex-wrap: wrap; }
+  .modal-actions .btn { flex: 1; }
+  .site-footer { flex-direction: column; gap: 8px; text-align: center; }
+}
+@media (max-width: 380px) {
+  .kpis { grid-template-columns: 1fr 1fr; }
+  .brand span { display: none; }
 }

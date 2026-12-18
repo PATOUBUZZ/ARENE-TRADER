@@ -524,7 +524,7 @@ const Site = (() => {
           <h1>Saisissez votre code</h1>
           <p class="muted">Un code a été envoyé à <b>${esc(L.email)}</b>. Il est valable quelques minutes.</p>
           ${L.code
-            ? `<div class="demo-inbox"><span class="small">📬 Boîte de réception de démonstration</span><p>Votre code TradeArena : <b class="otp">${esc(L.code)}</b></p><small class="muted">Mode démo : avec Supabase, ce code est envoyé par e-mail et n'apparaît jamais ici.</small></div>`
+            ? `<div class="demo-inbox"><span class="small">📬 Boîte de réception de démonstration</span><p>Votre code TradeArena : <b class="otp">${esc(L.code)}</b></p><small class="muted">${Backend.remote ? '⚠️ Mode test serveur (OTP_DEV_MODE) : désactivez-le avant d\'ouvrir le site au public.' : 'Mode démo : une fois en ligne, ce code est envoyé par e-mail et n\'apparaît jamais ici.'}</small></div>`
             : `<div class="demo-inbox"><span class="small">📬 Consultez votre boîte mail</span><p class="small">Copiez le code reçu (pensez à regarder dans les courriers indésirables).</p></div>`}
           <form id="code-form" class="form">
             <input class="input otp-input" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="••••••" required>
@@ -588,5 +588,5 @@ const Site = (() => {
   return { start, render };
 })();
 
-// Démarrage quand les données (Supabase ou navigateur) sont chargées
+// Démarrage quand les données (API Neon ou navigateur) sont chargées
 Ready.then(Site.start).catch(err => UI.fatal($('#app'), err));

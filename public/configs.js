@@ -6,24 +6,27 @@
 
      1. CONFIG ........ réglages techniques de l'application
      2. Utilitaires ... $, uid, dates, nombres, CSV, téléchargement
-     3. Store ......... base de données : SUPABASE (PostgreSQL + temps réel)
-                        ou navigateur (localStorage) en mode démo
-     4. Images ........ captures d'écran : Supabase Storage ou IndexedDB
+     3. Store ......... base de données : NEON PostgreSQL via l'API
+                        Cloudflare (/api) ou navigateur (mode démo)
+     4. Images ........ captures d'écran : Cloudflare R2 ou IndexedDB
      5. Auth .......... connexion SANS mot de passe (code à usage unique)
      6. Stats ......... calcul du capital, performance, drawdown, score
      7. Social ........ likes et commentaires sur les trades
      8. Ingest ........ réception automatique de données (webhook / API)
      9. UI ............ toasts, modales, avatars, fiche détaillée d'un trade
     10. Charts ........ graphiques canvas (courbes, course animée, barres)
-    11. Ticker ........ bandeau défilant (cours + annonces)
+    11. Ticker ........ bandeau défilant (COURS RÉELS + annonces)
     12. Seed .......... données de démonstration
 
-   🔌 BASE DE DONNÉES
-   • CONFIG.supabase.url + anonKey renseignés → mode SUPABASE : données
-     partagées entre tous les visiteurs, connexion par code e-mail,
-     captures dans Supabase Storage, mises à jour en temps réel.
-   • Laissés vides → mode DÉMO : tout reste dans ce navigateur.
-   Installation de Supabase : voir README.md et supabase/schema.sql.
+   🔌 BASE DE DONNÉES (détection automatique, CONFIG.backend = 'auto')
+   • Site hébergé sur Cloudflare Pages avec l'API (dossier functions/) →
+     mode SERVEUR : données dans Neon PostgreSQL, partagées entre tous
+     les visiteurs, connexion par code e-mail, captures dans R2.
+   • Fichier ouvert en local (file://) ou API absente → mode DÉMO :
+     tout reste dans ce navigateur.
+   Installation : voir GUIDE-CLOUDFLARE-NEON.md.
+   ⚠️ Aucun secret dans ce fichier : il est public. Les clés (Neon,
+      e-mail, Twelve Data) sont des variables Cloudflare côté serveur.
 
    Le démarrage est asynchrone : les pages attendent la promesse `Ready`
    (déclarée à la fin de ce fichier) avant d'afficher quoi que ce soit.
@@ -35,30 +38,28 @@
    ===================================================================== */
 const CONFIG = {
   appName: 'TradeArena',
-  version: '1.1.0',
+  version: '2.0.0',
 
   /* ---------------------------------------------------------------
-     SUPABASE — à remplir avec les valeurs de votre projet :
-     Supabase › Project Settings › API (ou « Data API » / « API Keys »)
-       url     : Project URL      ex. https://abcdxyz.supabase.co
-       anonKey : clé « anon public » (ou « publishable »). Elle peut être
-                 publique : la sécurité repose sur les règles RLS de
-                 supabase/schema.sql.
-     ⚠️ Ne mettez JAMAIS la clé « service_role » ici.
+     BACKEND
+       'auto'  : utilise l'API /api si elle répond (Cloudflare Pages),
+                 sinon le mode démo navigateur  ← recommandé
+       'api'   : API obligatoire (erreur affichée si elle ne répond pas)
+       'local' : toujours le mode démo navigateur
      --------------------------------------------------------------- */
-  supabase: {
-    url: '',
-    anonKey: '',
-    bucket: 'screenshots',      // bucket Storage des captures d'écran
-  },
+  backend: 'auto',
+  apiBase: '/api',
+  pollSeconds: 30,              // vérification des nouveautés (0 = désactivé)
+  quotesRefreshSeconds: 60,     // rafraîchissement des cours du bandeau
 
   // Clés de stockage navigateur
   storageKey: 'tradearena-db-v1',
   sessionKey: 'tradearena-session',
   imageDbName: 'tradearena-images',
 
-  // Adresses e-mail qui deviennent automatiquement administrateurs
-  // 👉 Remplacez par votre propre adresse.
+  // MODE DÉMO uniquement : adresse du compte administrateur d'essai.
+  // En ligne, les administrateurs sont définis par la variable
+  // ADMIN_EMAILS côté serveur (wrangler.toml / tableau de bord Cloudflare).
   adminEmails: ['admin@tradearena.local'],
 
   // Connexion sans mot de passe
@@ -71,9 +72,6 @@ const CONFIG = {
   maxImageSize: 1600,          // px (côté le plus long)
   imageQuality: 0.82,
   maxImagesPerTrade: 6,
-
-  // URL de votre futur backend (utilisée dans la doc d'automatisation)
-  apiBaseUrl: 'https://api.votre-domaine.com',
 
   // Listes utilisées dans les formulaires
   currencies: ['USD', 'EUR', 'XOF', 'GBP', 'USDT'],
@@ -98,7 +96,9 @@ const CONFIG = {
     defaultCurrency: 'USD',
     feedPageSize: 12,
     tickerEnabled: true,
-    tickerSymbols: 'BTC/USD:96500, ETH/USD:3450, EUR/USD:1.0480, GBP/USD:1.2650, XAU/USD:2645, US30:43800, NAS100:21450, USD/JPY:153.20',
+    // Symboles du bandeau (cours RÉELS). Cryptos et Forex : gratuits sans clé.
+    // Or / indices / actions : clé Twelve Data côté serveur (voir le guide).
+    tickerSymbols: 'BTC/USD, ETH/USD, SOL/USD, BNB/USD, XRP/USD, EUR/USD, GBP/USD, USD/JPY, EUR/XOF, XAU/USD',
   },
 };
 
@@ -109,7 +109,7 @@ const DAY = 864e5;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-/** UUID v4 : identifiant des profils (compatible avec les comptes Supabase Auth) */
+/** UUID v4 : identifiant des profils (colonne users.id de la base Neon) */
 const newUUID = () => crypto.randomUUID ? crypto.randomUUID()
   : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
@@ -218,18 +218,20 @@ const Utils = {
    vues lisent de façon synchrone (Store.all / get / where) et écrivent
    via insert / update / remove.
 
-   • Mode SUPABASE : au démarrage, chaque table est chargée (dans la
-     limite des droits RLS de l'utilisateur), puis un abonnement
-     « Realtime » applique au cache les changements faits par les autres
-     visiteurs. Les écritures sont appliquées tout de suite au cache
-     (interface instantanée) puis envoyées à Supabase dans l'ordre.
+   • Mode SERVEUR (Cloudflare Pages + Neon) :
+       - au démarrage, GET /api/bootstrap renvoie toutes les données
+         que l'utilisateur a le droit de voir ;
+       - les écritures sont appliquées tout de suite au cache (interface
+         instantanée) puis envoyées à l'API, dans l'ordre ;
+       - toutes les 30 s (onglet visible), GET /api/version indique si
+         quelqu'un d'autre a modifié quelque chose → rechargement.
    • Mode DÉMO : le cache est sauvegardé dans localStorage.
 
    Dans les deux cas, chaque changement déclenche l'événement
    "store:change" → les pages se mettent à jour sans rechargement.
 
-   Collections (→ tables Supabase) :
-     users ........ profils (→ profiles + profile_private pour e-mail/clé API)
+   Collections (= tables Neon, voir db/schema.sql) :
+     users ........ profils (traders + administrateurs)
      trades ....... entrées du journal
      cashflows .... dépôts, retraits, ajustements de solde
      courses ...... formations en ligne
@@ -240,51 +242,40 @@ const Utils = {
      otps ......... codes de connexion (mode démo uniquement)
    ===================================================================== */
 const Backend = {
-  mode: CONFIG.supabase.url && CONFIG.supabase.anonKey ? 'supabase' : 'local',
-  get remote() { return this.mode === 'supabase'; },
-  sb: null,                                   // client Supabase (créé dans Store.init)
-  get ingestUrl() {                            // adresse du webhook d'import automatique
-    return this.remote ? `${CONFIG.supabase.url.replace(/\/$/, '')}/functions/v1/ingest` : `${CONFIG.apiBaseUrl}/v1/ingest`;
-  },
-  label() { return this.remote ? `Supabase (${CONFIG.supabase.url.replace(/^https?:\/\//, '')})` : 'Navigateur (mode démo)'; },
-};
+  mode: 'local',                              // 'api' ou 'local' (fixé par Store.init)
+  get remote() { return this.mode === 'api'; },
 
-/* Correspondance objets JS (camelCase) ↔ colonnes PostgreSQL (snake_case) */
-const Schema = {
-  table: { users: 'profiles', trades: 'trades', cashflows: 'cashflows', courses: 'courses', battles: 'battles', announcements: 'announcements', comments: 'comments', logs: 'logs' },
-  columns: {
-    profiles: ['id', 'name', 'role', 'status', 'bio', 'market', 'strategy', 'color', 'currency', 'initial_capital', 'start_date', 'goal_capital', 'public', 'show_amounts', 'default_public', 'theme', 'completed_courses', 'last_login', 'created_at', 'updated_at'],
-    profile_private: ['id', 'email', 'api_key', 'created_at', 'updated_at'],
-    trades: ['id', 'user_id', 'date', 'market', 'symbol', 'direction', 'size', 'entry', 'exit', 'sl', 'tp', 'multiplier', 'pnl', 'fees', 'setup', 'timeframe', 'emotion', 'discipline', 'tags', 'notes', 'lessons', 'images', 'public', 'hidden', 'likes', 'source', 'created_at', 'updated_at'],
-    cashflows: ['id', 'user_id', 'type', 'amount', 'date', 'note', 'source', 'created_at', 'updated_at'],
-    courses: ['id', 'title', 'description', 'category', 'level', 'duration', 'video_url', 'content', 'published', 'members_only', 'position', 'created_at', 'updated_at'],
-    battles: ['id', 'title', 'description', 'participants', 'start_at', 'end_at', 'metric', 'public', 'approved', 'created_by', 'created_at', 'updated_at'],
-    announcements: ['id', 'text', 'active', 'created_at', 'updated_at'],
-    comments: ['id', 'trade_id', 'user_id', 'text', 'created_at', 'updated_at'],
-    logs: ['id', 'user_id', 'action', 'detail', 'created_at'],
-  },
-  rename: { order: 'position', start: 'start_at', end: 'end_at' },     // mots réservés SQL
-  unrename: { position: 'order', start_at: 'start', end_at: 'end' },
-  toRow(table, obj) {
-    const row = {}, cols = this.columns[table];
-    for (const [k, v] of Object.entries(obj)) {
-      if (v === undefined) continue;
-      const c = this.rename[k] || k.replace(/[A-Z]/g, m => '_' + m.toLowerCase());
-      if (cols.includes(c)) row[c] = v;
+  /** Appel de l'API : Backend.api('data/trades', { method: 'POST', body: {...} }) */
+  async api(path, { method = 'GET', body, raw, headers = {} } = {}) {
+    const opt = { method, credentials: 'same-origin', headers: { ...headers } };
+    if (raw !== undefined) opt.body = raw;
+    else if (body !== undefined) { opt.body = JSON.stringify(body); opt.headers['Content-Type'] = 'application/json'; }
+    let res;
+    try { res = await fetch(CONFIG.apiBase + '/' + String(path).replace(/^\//, ''), opt); }
+    catch { throw Object.assign(new Error('Connexion au serveur impossible : vérifiez votre connexion Internet.'), { status: 0 }); }
+    const isJson = (res.headers.get('content-type') || '').includes('json');
+    const data = isJson ? await res.json().catch(() => null) : null;
+    if (!res.ok || !isJson) {
+      const err = new Error(data?.error || `Erreur serveur (${res.status})`);
+      err.status = res.ok ? 404 : res.status; err.notApi = !isJson;
+      throw err;
     }
-    return row;
+    return data;
   },
-  fromRow(row) {
-    const o = {};
-    for (const [k, v] of Object.entries(row)) o[Schema.unrename[k] || k.replace(/_([a-z])/g, (_, c) => c.toUpperCase())] = v;
-    return o;
+
+  /** Adresse du webhook d'import automatique */
+  get ingestUrl() {
+    const origin = /^https?:/.test(location.protocol) ? location.origin : 'https://votre-site.pages.dev';
+    return origin + CONFIG.apiBase + '/ingest';
   },
+  label() { return this.remote ? 'Neon PostgreSQL (via Cloudflare)' : 'Navigateur (mode démo)'; },
 };
 
 const Store = (() => {
   const COLS = ['users', 'trades', 'cashflows', 'courses', 'battles', 'announcements', 'comments', 'logs', 'otps'];
+  const REMOTE = new Set(['users', 'trades', 'cashflows', 'courses', 'battles', 'announcements', 'comments', 'logs']);
   const KEY = CONFIG.storageKey;
-  let db = null, batching = false, pending = null;
+  let db = null, batching = false, pending = null, version = 0;
 
   const empty = () => {
     const d = { v: 1, settings: { ...CONFIG.defaultSettings } };
@@ -312,130 +303,100 @@ const Store = (() => {
     emit();
   };
 
-  /* ---------- Écritures vers Supabase (file d'attente ordonnée) ---------- */
-  let queue = Promise.resolve();
+  /* ---------- Écritures vers l'API (file d'attente ordonnée) ---------- */
+  let queue = Promise.resolve(), busy = 0, failed = false;
   const run = (label, fn) => {
-    queue = queue.then(fn).then(r => { if (r && r.error) throw r.error; })
-      .catch(err => { console.error(label, err); UI.toast(`Supabase (${label}) : ${err.message || err}`, 'err', 7000); });
+    busy++;
+    queue = queue.then(fn)
+      .then(r => { if (r && r.v && r.v === version + 1) version = r.v; })   // notre propre écriture : pas besoin de recharger
+      .catch(err => {
+        console.error(label, err);
+        failed = true;
+        UI.toast(`${label} : ${err.message || err}`, 'err', 7000);
+      })
+      .finally(() => {
+        if (--busy === 0 && failed) { failed = false; reload().then(emit).catch(() => {}); }   // resynchronise le cache
+      });
     return queue;
   };
   const chunk = (arr, n) => Array.from({ length: Math.ceil(arr.length / n) }, (_, i) => arr.slice(i * n, i * n + n));
+  const clean = o => { const x = { ...o }; delete x.stub; return x; };
 
   async function pushRows(c, objs, upsert = false) {
-    const t = Schema.table[c]; if (!t) return null;
     let r = null;
-    for (const part of chunk(objs, 400)) {
-      const rows = part.map(o => Schema.toRow(t, o));
-      r = await (upsert ? Backend.sb.from(t).upsert(rows) : Backend.sb.from(t).insert(rows));
-      if (r.error) return r;
-      if (c === 'users') {
-        const priv = part.filter(o => o.email || o.apiKey).map(o => Schema.toRow('profile_private', o));
-        if (priv.length) { r = await (upsert ? Backend.sb.from('profile_private').upsert(priv) : Backend.sb.from('profile_private').insert(priv)); if (r.error) return r; }
-      }
-    }
+    for (const part of chunk(objs.map(clean), 500)) r = await Backend.api('data/' + c, { method: 'POST', body: { rows: part, upsert } });
     return r;
   }
   function remoteInsert(c, objs) {
-    if (!Backend.remote || !Schema.table[c]) return;
+    if (!Backend.remote || !REMOTE.has(c)) return;
     if (batching) { (pending[c] ||= []).push(...objs); return; }
-    run('ajout', () => pushRows(c, objs));
+    run('Enregistrement', () => pushRows(c, objs));
   }
   function remoteUpdate(c, id, patch) {
-    if (!Backend.remote || !Schema.table[c]) return;
-    run('modification', async () => {
-      const t = Schema.table[c], row = Schema.toRow(t, patch);
-      let r = Object.keys(row).length ? await Backend.sb.from(t).update(row).eq('id', id) : null;
-      if (r?.error) return r;
-      if (c === 'users') {
-        const p = Schema.toRow('profile_private', patch);
-        if (p.email || p.api_key) r = await Backend.sb.from('profile_private').update(p).eq('id', id);
-      }
-      return r;
-    });
+    if (!Backend.remote || !REMOTE.has(c)) return;
+    run('Modification', () => Backend.api(`data/${c}/${encodeURIComponent(id)}`, { method: 'PATCH', body: patch }));
   }
   function remoteDelete(c, ids) {
-    if (!Backend.remote || !Schema.table[c] || !ids.length) return;
-    run('suppression', async () => {
+    if (!Backend.remote || !REMOTE.has(c) || !ids.length) return;
+    run('Suppression', async () => {
       let r = null;
-      for (const part of chunk(ids, 150)) { r = await Backend.sb.from(Schema.table[c]).delete().in('id', part); if (r.error) return r; }
+      for (const part of chunk(ids, 1000)) r = await Backend.api('data/' + c, { method: 'DELETE', body: { ids: part } });
       return r;
     });
   }
 
-  /* ---------- Chargement complet depuis Supabase ---------- */
+  /* ---------- Chargement complet depuis l'API ---------- */
   async function reload() {
-    const sb = Backend.sb;
-    const all = async t => {
-      const out = [];
-      for (let from = 0; ; from += 1000) {
-        const { data, error } = await sb.from(t).select('*').order('id').range(from, from + 999);
-        if (error) throw new Error(`table « ${t} » : ${error.message}`);
-        out.push(...data);
-        if (data.length < 1000) break;
-      }
-      return out;
-    };
-    const one = (q, t) => q.then(r => { if (r.error) throw new Error(`table « ${t} » : ${r.error.message}`); return r.data; });
-    const [profiles, priv, trades, stats, cashflows, courses, battles, anns, comments, logs, settings] = await Promise.all([
-      all('profiles'), all('profile_private'), all('trades'), all('trade_stats'), all('cashflows'), all('courses'),
-      all('battles'), all('announcements'), all('comments'),
-      one(sb.from('logs').select('*').order('created_at', { ascending: false }).limit(500), 'logs'),
-      one(sb.from('settings').select('data').eq('id', 1).maybeSingle(), 'settings'),
-    ]);
-    const F = Schema.fromRow, d = empty();
-    const privMap = new Map(priv.map(p => [p.id, p]));
-    d.users = profiles.map(r => { const u = F(r), p = privMap.get(r.id); u.email = p?.email || ''; if (p) u.apiKey = p.api_key; return u; });
-    d.trades = trades.map(F);
-    // Trades privés des autres traders : seuls les chiffres (vue trade_stats) sont lus,
-    // pour que les courbes de capital et les classements restent justes.
-    const have = new Set(d.trades.map(t => t.id));
-    stats.forEach(s => { if (!have.has(s.id)) d.trades.push({ ...F(s), public: false, hidden: false, stub: true, images: [], tags: [], likes: [] }); });
-    d.cashflows = cashflows.map(F); d.courses = courses.map(F); d.battles = battles.map(F);
-    d.announcements = anns.map(F); d.comments = comments.map(F); d.logs = logs.map(F);
-    d.settings = { ...CONFIG.defaultSettings, ...(settings?.data || {}) };
+    const b = await Backend.api('bootstrap');
+    const d = empty();
+    ['users', 'trades', 'cashflows', 'courses', 'battles', 'announcements', 'comments', 'logs'].forEach(c => d[c] = b[c] || []);
+    d.trades.forEach(t => { t.tags ||= []; t.images ||= []; t.likes ||= []; });
+    d.users.forEach(u => { u.completedCourses ||= []; u.email ||= ''; });
+    d.settings = { ...CONFIG.defaultSettings, ...(b.settings || {}) };
     db = d;
+    Auth._uid = b.me || null;
+    version = b.v || 0;
   }
 
-  /* ---------- Temps réel : changements faits par les autres visiteurs ---------- */
-  function subscribe() {
-    const inv = Object.fromEntries(Object.entries(Schema.table).map(([c, t]) => [t, c]));
-    const ch = Backend.sb.channel('tradearena-db');
-    [...Object.values(Schema.table), 'profile_private', 'settings'].forEach(t =>
-      ch.on('postgres_changes', { event: '*', schema: 'public', table: t }, pl => {
-        if (t === 'settings') { if (pl.new?.data) Object.assign(db.settings, pl.new.data); return emit(); }
-        if (t === 'profile_private') {
-          const u = api.get('users', (pl.new || pl.old)?.id);
-          if (u && pl.new?.id) { u.email = pl.new.email; u.apiKey = pl.new.api_key; }
-          return emit();
-        }
-        const c = inv[t];
-        if (pl.eventType === 'DELETE') db[c] = db[c].filter(x => x.id !== pl.old.id);
-        else {
-          const o = Schema.fromRow(pl.new);
-          if (c === 'trades') o.stub = false;
-          const ex = api.get(c, o.id);
-          if (ex) Object.assign(ex, o); else if (c === 'logs') db.logs.unshift(o); else db[c].push(o);
-        }
-        emit();
-      }));
-    ch.subscribe();
+  /* ---------- « Temps réel » : vérification périodique de la version ---------- */
+  let checking = false;
+  async function check() {
+    if (checking || busy || document.hidden || !Backend.remote) return;
+    checking = true;
+    try {
+      const { v } = await Backend.api('version');
+      if (v !== version) { await reload(); emit(); }
+    } catch (e) { console.warn('Vérification des nouveautés impossible', e.message); }
+    finally { checking = false; }
+  }
+  function startPolling() {
+    if (!CONFIG.pollSeconds) return;
+    setInterval(check, CONFIG.pollSeconds * 1000);
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) check(); });
   }
 
   const api = {
     async init() {
-      if (!Backend.remote) {
-        db = loadLocal();
-        if (!db) { db = empty(); api.batch(() => Seed.run()); }
-        return;
+      const wantApi = CONFIG.backend === 'api' || (CONFIG.backend === 'auto' && /^https?:$/.test(location.protocol));
+      if (wantApi) {
+        try {
+          Backend.mode = 'api';
+          await reload();
+          startPolling();
+          return;
+        } catch (e) {
+          // API absente (site statique, fichier local…) → mode démo
+          const absent = e.notApi || e.status === 404 || e.status === 405 || e.status === 0;
+          if (CONFIG.backend === 'api' || !absent) { Backend.mode = 'api'; throw e; }
+          console.info('API indisponible : passage en mode démo navigateur.', e.message);
+          Backend.mode = 'local';
+        }
       }
-      if (!window.supabase?.createClient) throw new Error('La bibliothèque Supabase n\'a pas pu être chargée (vérifiez la connexion Internet).');
-      Backend.sb = window.supabase.createClient(CONFIG.supabase.url, CONFIG.supabase.anonKey);
-      await Auth.init();
-      await reload();
-      subscribe();
+      db = loadLocal();
+      if (!db) { db = empty(); api.batch(() => Seed.run()); }
     },
     reload: async () => { if (Backend.remote) { await reload(); emit(); } },
-    flush: () => queue,                         // attendre la fin des envois vers Supabase
+    flush: () => queue,                         // attendre la fin des envois vers l'API
 
     all: c => db[c],
     get: (c, id) => db[c].find(x => x.id === id),
@@ -460,6 +421,8 @@ const Store = (() => {
       db[c] = db[c].filter(x => !fn(x));
       remoteDelete(c, ids); persist();
     },
+    /** Retire du cache SANS appeler l'API (le serveur a déjà supprimé) */
+    forget(c, fn) { db[c] = db[c].filter(x => !fn(x)); persist(); },
     /** Regroupe plusieurs écritures (une seule sauvegarde / insertions groupées) */
     batch(fn) {
       batching = true; pending = {};
@@ -468,7 +431,7 @@ const Store = (() => {
         batching = false;
         const p = pending; pending = null;
         ['users', 'courses', 'trades', 'cashflows', 'battles', 'announcements', 'comments', 'logs']
-          .forEach(c => p[c]?.length && run('ajout groupé', () => pushRows(c, p[c])));
+          .forEach(c => p[c]?.length && run('Enregistrement groupé', () => pushRows(c, p[c])));
         persist();
       }
     },
@@ -476,7 +439,7 @@ const Store = (() => {
     settings: () => db.settings,
     setSettings(patch) {
       Object.assign(db.settings, patch);
-      if (Backend.remote) run('réglages', () => Backend.sb.from('settings').upsert({ id: 1, data: db.settings }));
+      if (Backend.remote) run('Réglages', () => Backend.api('settings', { method: 'PUT', body: { data: db.settings } }));
       persist();
     },
 
@@ -485,31 +448,28 @@ const Store = (() => {
       const entry = { id: uid(), createdAt: Date.now(), userId: u?.id || null, action, detail: String(detail || '') };
       db.logs.unshift(entry);
       if (db.logs.length > 500) db.logs.length = 500;
-      remoteInsert('logs', [entry]); persist();
+      if (u) remoteInsert('logs', [entry]);
+      persist();
     },
 
-    exportAll: () => JSON.stringify({ ...db, otps: [] }, null, 2),
+    exportAll: () => JSON.stringify({ ...db, otps: [], trades: db.trades.filter(t => !t.stub) }, null, 2),
     async importAll(json) {
       const d = JSON.parse(json);
       if (!d || d.v !== 1 || !Array.isArray(d.users)) throw new Error('Fichier de sauvegarde invalide');
       if (!Backend.remote) { localStorage.setItem(KEY, JSON.stringify(d)); db = loadLocal(); emit(); return; }
+      await queue;
       for (const c of ['users', 'courses', 'trades', 'cashflows', 'battles', 'announcements', 'comments']) {
         const objs = (d[c] || []).filter(o => !o.stub);
-        if (objs.length) { const r = await pushRows(c, objs, true); if (r?.error) throw new Error(`${c} : ${r.error.message}`); }
+        if (objs.length) await pushRows(c, objs, true);
       }
-      if (d.settings) { const r = await Backend.sb.from('settings').upsert({ id: 1, data: d.settings }); if (r.error) throw r.error; }
+      if (d.settings) await Backend.api('settings', { method: 'PUT', body: { data: d.settings } });
       await api.reload();
     },
     /** Vide la plateforme (les administrateurs sont conservés) */
     async clearAll() {
       if (!Backend.remote) { const admins = db.users.filter(u => u.role === 'admin'); db = empty(); db.users = admins; persist(); return; }
       await queue;
-      for (const t of ['comments', 'trades', 'cashflows', 'battles', 'courses', 'announcements', 'logs']) {
-        const { error } = await Backend.sb.from(t).delete().not('id', 'is', null);
-        if (error) throw new Error(`${t} : ${error.message}`);
-      }
-      const { error } = await Backend.sb.from('profiles').delete().neq('role', 'admin');
-      if (error) throw new Error(error.message);
+      await Backend.api('admin/clear', { method: 'POST' });
       await api.reload();
     },
     /** Remplace tout par les données de démonstration */
@@ -529,8 +489,8 @@ const Store = (() => {
    4. IMAGES — captures d'écran
    ---------------------------------------------------------------------
    Les images sont d'abord compressées en JPEG (1600 px max), puis :
-   • mode Supabase : envoyées dans le bucket Storage « screenshots »,
-     dans un dossier au nom de l'utilisateur (identifiant = chemin) ;
+   • mode serveur : envoyées à POST /api/images → stockées dans
+     Cloudflare R2 (identifiant = "idUtilisateur/xxxx.jpg") ;
    • mode démo : rangées dans IndexedDB (identifiant = "img_…").
    Un trade ne garde que les identifiants des images.
    Dans le HTML : <img data-img="ID"> puis Images.hydrate(conteneur).
@@ -560,24 +520,24 @@ const Images = (() => {
       const s = Math.min(1, CONFIG.maxImageSize / Math.max(img.width, img.height));
       const c = document.createElement('canvas');
       c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
-      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);   // fond blanc (PNG transparents)
+      ctx.drawImage(img, 0, 0, c.width, c.height);
       URL.revokeObjectURL(url);
       c.toBlob(b => b ? res(b) : rej(new Error('Compression impossible')), 'image/jpeg', CONFIG.imageQuality);
     };
     img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('Image illisible')); };
     img.src = url;
   });
-  const bucket = () => Backend.sb.storage.from(CONFIG.supabase.bucket);
+  const remoteUrl = id => CONFIG.apiBase + '/images/' + String(id).split('/').map(encodeURIComponent).join('/');
 
   const api = {
     async save(file) {
       if (!file || !file.type.startsWith('image/')) throw new Error('Seules les images sont acceptées');
       const blob = await compress(file);
       if (Backend.remote) {
-        const path = `${Auth.current()?.id || 'anonyme'}/${uid()}.jpg`;
-        const { error } = await bucket().upload(path, blob, { contentType: 'image/jpeg', upsert: false });
-        if (error) throw new Error('Envoi de l\'image impossible : ' + error.message);
-        return path;
+        const r = await Backend.api('images', { method: 'POST', raw: blob, headers: { 'Content-Type': 'image/jpeg' } });
+        return r.id;
       }
       const id = 'img_' + uid();
       await tx('readwrite', st => st.put(blob, id));
@@ -586,22 +546,24 @@ const Images = (() => {
     async url(id) {
       if (cache.has(id)) return cache.get(id);
       let u = null;
-      if (isRemoteId(id)) { if (Backend.remote) u = bucket().getPublicUrl(id).data.publicUrl; }
+      if (isRemoteId(id)) u = remoteUrl(id);
       else { const blob = await tx('readonly', st => st.get(id)); if (blob) u = URL.createObjectURL(blob); }
       if (u) cache.set(id, u);
       return u;
     },
     async remove(id) {
       try {
-        if (isRemoteId(id)) { if (Backend.remote) await bucket().remove([id]); }
+        if (isRemoteId(id)) { if (Backend.remote) await Backend.api('images/' + String(id).split('/').map(encodeURIComponent).join('/'), { method: 'DELETE' }); }
         else await tx('readwrite', st => st.delete(id));
         cache.delete(id);
       } catch {}
     },
-    /** Vide les images locales (en mode Supabase, gérer le bucket depuis le tableau de bord) */
+    /** Vide les images locales (en ligne, les captures R2 sont supprimées avec les comptes) */
     async clear() { try { await tx('readwrite', st => st.clear()); } catch {} cache.clear(); },
     hydrate(root = document) {
       $$('img[data-img]:not([src])', root).forEach(async el => {
+        el.loading = 'lazy'; el.decoding = 'async';
+        el.onerror = () => el.classList.add('img-missing');
         try { const u = await api.url(el.dataset.img); if (u) el.src = u; else el.classList.add('img-missing'); }
         catch { el.classList.add('img-missing'); }
       });
@@ -615,24 +577,17 @@ const Images = (() => {
    ---------------------------------------------------------------------
    1) l'utilisateur saisit son e-mail → un code à usage unique est envoyé
    2) il saisit le code → session créée (profil créé si nouvel e-mail)
-   • Mode Supabase : Supabase Auth envoie le code par e-mail
-     (signInWithOtp / verifyOtp). Le rôle admin et le statut sont fixés
-     CÔTÉ SERVEUR (table admin_emails + trigger, voir schema.sql).
+   • Mode serveur : le code est envoyé par e-mail (Resend ou Brevo) par
+     l'API ; la session est un cookie sécurisé HttpOnly. Le rôle admin
+     et le statut sont décidés CÔTÉ SERVEUR (variable ADMIN_EMAILS).
    • Mode démo : le code est généré ici et affiché à l'écran.
    Toutes les fonctions sont asynchrones (await Auth.requestCode(...)).
    ===================================================================== */
 const Auth = {
-  _uid: null,                       // identifiant de l'utilisateur connecté (mode Supabase)
+  _uid: null,                       // identifiant de l'utilisateur connecté (mode serveur)
   normalize: e => String(e || '').trim().toLowerCase(),
   validEmail: e => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e),
   isAdminEmail: e => CONFIG.adminEmails.map(Auth.normalize).includes(Auth.normalize(e)),
-
-  /** Mode Supabase : récupère la session enregistrée et suit ses changements */
-  async init() {
-    const { data } = await Backend.sb.auth.getSession();
-    Auth._uid = data.session?.user?.id || null;
-    Backend.sb.auth.onAuthStateChange((_ev, s) => { Auth._uid = s?.user?.id || null; });
-  },
 
   current() {
     if (Backend.remote) {
@@ -646,26 +601,25 @@ const Auth = {
   },
   isAdmin(u = Auth.current()) { return !!u && u.role === 'admin'; },
 
-  /** Étape 1 : demande d'un code. Retourne le code en mode démo, null avec Supabase (envoyé par e-mail). */
+  /**
+   * Étape 1 : demande d'un code.
+   * Retourne le code en mode démo (ou si le serveur est en OTP_DEV_MODE),
+   * null quand le code est envoyé par e-mail.
+   */
   async requestCode(email) {
     email = Auth.normalize(email);
     if (!Auth.validEmail(email)) throw new Error('Adresse e-mail invalide');
+
+    if (Backend.remote) {
+      const r = await Backend.api('auth/request', { method: 'POST', body: { email } });
+      return r.devCode || null;
+    }
+
     const st = Store.settings();
     const user = Store.all('users').find(u => u.email === email);
     const admin = Auth.isAdminEmail(email) || user?.role === 'admin';
-    if (st.maintenance && !admin && !Backend.remote) throw new Error(st.maintenanceMessage);
+    if (st.maintenance && !admin) throw new Error(st.maintenanceMessage);
     if (user?.status === 'banned') throw new Error('Ce compte a été suspendu. Contactez un administrateur.');
-
-    if (Backend.remote) {
-      const { error } = await Backend.sb.auth.signInWithOtp({ email, options: { shouldCreateUser: !!st.allowSignup || admin } });
-      if (error) {
-        if (/signups? not allowed|not found/i.test(error.message)) throw new Error('Les inscriptions sont actuellement fermées.');
-        if (/rate|security purposes|seconds/i.test(error.message)) throw new Error('Trop de demandes : patientez une minute avant de redemander un code.');
-        throw new Error(error.message);
-      }
-      return null;
-    }
-
     if (!user && !st.allowSignup && !admin) throw new Error('Les inscriptions sont actuellement fermées.');
     const code = Array.from({ length: CONFIG.otpLength }, () => Math.floor(Math.random() * 10)).join('');
     Store.batch(() => {
@@ -679,7 +633,12 @@ const Auth = {
   async verify(email, code, remember = true) {
     email = Auth.normalize(email);
     code = String(code || '').replace(/\D/g, '');
-    if (Backend.remote) return Auth._verifyRemote(email, code);
+
+    if (Backend.remote) {
+      const r = await Backend.api('auth/verify', { method: 'POST', body: { email, code } });
+      await Store.reload();                     // données privées désormais visibles
+      return { user: Store.get('users', r.user.id) || r.user, isNew: !!r.isNew };
+    }
 
     const otp = Store.all('otps').find(o => o.email === email);
     if (!otp || otp.exp < Date.now()) throw new Error('Code expiré : demandez-en un nouveau.');
@@ -706,39 +665,9 @@ const Auth = {
     return { user, isNew };
   },
 
-  async _verifyRemote(email, code) {
-    const sb = Backend.sb;
-    const { data, error } = await sb.auth.verifyOtp({ email, token: code, type: 'email' });
-    if (error || !data?.user) throw new Error('Code incorrect ou expiré : vérifiez le dernier e-mail reçu.');
-    const userId = data.user.id;
-    Auth._uid = userId;
-
-    let { data: prof, error: e1 } = await sb.from('profiles').select('*').eq('id', userId).maybeSingle();
-    if (e1) throw new Error(e1.message);
-    let isNew = false;
-    if (!prof) {
-      // Premier passage : création du profil (rôle et statut imposés par le trigger SQL)
-      const nu = Auth.newUser(email, { id: userId, createdAt: Date.now() });
-      const r1 = await sb.from('profiles').insert(Schema.toRow('profiles', nu)).select().single();
-      if (r1.error) throw new Error(r1.error.message);
-      const r2 = await sb.from('profile_private').insert(Schema.toRow('profile_private', nu));
-      if (r2.error) throw new Error(r2.error.message);
-      prof = r1.data; isNew = true;
-      await sb.from('logs').insert({ id: uid(), user_id: userId, action: 'Inscription', detail: email, created_at: Date.now() });
-    }
-    if (prof.status !== 'active') {
-      await sb.auth.signOut();
-      throw new Error(prof.status === 'pending' ? 'Votre compte est en attente de validation par un administrateur.' : 'Ce compte a été suspendu.');
-    }
-    await sb.from('profiles').update({ last_login: Date.now() }).eq('id', userId);
-    const user = { ...Schema.fromRow(prof), email };
-    if (!Store.get('users', userId)) Store.all('users').push(user);
-    return { user, isNew };
-  },
-
   newUser(email, extra = {}) {
     const st = Store.settings();
-    const admin = Auth.isAdminEmail(email);
+    const admin = !Backend.remote && Auth.isAdminEmail(email);
     return {
       email,
       name: email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
@@ -761,11 +690,44 @@ const Auth = {
   },
 
   async logout() {
-    if (Backend.remote) { await Backend.sb.auth.signOut(); Auth._uid = null; return; }
+    if (Backend.remote) {
+      try { await Backend.api('auth/logout', { method: 'POST' }); } catch {}
+      Auth._uid = null;
+      try { await Store.reload(); } catch {}      // retire du cache les données privées
+      return;
+    }
     localStorage.removeItem(CONFIG.sessionKey);
     sessionStorage.removeItem(CONFIG.sessionKey);
   },
+
+  /** Suppression définitive du compte connecté (et de toutes ses données) */
+  async deleteAccount() {
+    if (Backend.remote) {
+      await Store.flush();
+      await Backend.api('me', { method: 'DELETE' });
+      Auth._uid = null;
+      return;
+    }
+    const me = Auth.current(); if (!me) return;
+    purgeLocalUser(me.id);
+    await Auth.logout();
+  },
 };
+
+/** Mode démo : supprime un utilisateur et tout ce qui lui appartient (même règles que la base) */
+function purgeLocalUser(id) {
+  const trades = Store.where('trades', t => t.userId === id);
+  const tradeIds = new Set(trades.map(t => t.id));
+  trades.forEach(t => (t.images || []).forEach(Images.remove));
+  Store.batch(() => {
+    Store.removeWhere('comments', c => c.userId === id || tradeIds.has(c.tradeId));
+    Store.removeWhere('trades', t => t.userId === id);
+    Store.removeWhere('cashflows', c => c.userId === id);
+    Store.all('battles').forEach(b => { if (b.participants.includes(id)) Store.update('battles', b.id, { participants: b.participants.filter(p => p !== id) }); });
+    Store.removeWhere('battles', b => b.participants.length < 2);
+    Store.remove('users', id);
+  });
+}
 
 /* =====================================================================
    6. STATS — capital, performance et score
@@ -916,13 +878,12 @@ const Social = {
     const likes = new Set(t.likes || []);
     likes.has(me.id) ? likes.delete(me.id) : likes.add(me.id);
     if (Backend.remote) {
-      // Un trader ne peut pas modifier le trade d'un autre (RLS) : la fonction SQL
-      // toggle_like le fait côté serveur, le cache est mis à jour tout de suite.
+      // Un trader ne peut pas modifier le trade d'un autre : l'API dédiée
+      // ajoute / retire le « j'aime » côté serveur ; le cache est mis à jour tout de suite.
       Store.update('trades', tradeId, { likes: [...likes] }, { remote: false });
-      Backend.sb.rpc('toggle_like', { p_trade: tradeId }).then(({ data, error }) => {
-        if (error) UI.toast('J\'aime : ' + error.message, 'err');
-        else if (Array.isArray(data)) Store.update('trades', tradeId, { likes: data }, { remote: false });
-      });
+      Backend.api(`trades/${encodeURIComponent(tradeId)}/like`, { method: 'POST' })
+        .then(r => Array.isArray(r.likes) && Store.update('trades', tradeId, { likes: r.likes }, { remote: false }))
+        .catch(err => UI.toast('J\'aime : ' + err.message, 'err'));
       return;
     }
     Store.update('trades', tradeId, { likes: [...likes] });
@@ -1202,11 +1163,17 @@ const Charts = (() => {
   function bind(canvas, draw) {
     if (canvas._bound) return;
     canvas._bound = true;
-    canvas.addEventListener('mousemove', e => {
+    // Souris ET doigt (pointer events) : survol sur PC, toucher / glisser sur mobile
+    const move = e => {
       const r = canvas.getBoundingClientRect();
       canvas._st.hover = { x: e.clientX - r.left, y: e.clientY - r.top }; draw(canvas);
-    });
-    canvas.addEventListener('mouseleave', () => { canvas._st.hover = null; draw(canvas); });
+    };
+    const leave = () => { canvas._st.hover = null; draw(canvas); };
+    canvas.addEventListener('pointermove', move);
+    canvas.addEventListener('pointerdown', move);
+    canvas.addEventListener('pointerleave', leave);
+    canvas.addEventListener('pointercancel', leave);
+    canvas.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') setTimeout(leave, 1800); });
     new ResizeObserver(() => draw(canvas)).observe(canvas);
   }
 
@@ -1220,7 +1187,8 @@ const Charts = (() => {
       ctx.fillStyle = cText; ctx.textAlign = 'center'; ctx.font = '13px system-ui';
       ctx.fillText(o.empty || 'Pas encore de données', W / 2, H / 2); return;
     }
-    const P = { l: 8, r: o.endLabels ? 150 : 74, t: 14, b: 26 };
+    const small = W < 520;                       // mobile : marges réduites
+    const P = { l: 8, r: o.endLabels ? (small ? 104 : 150) : (small ? 58 : 74), t: 14, b: 26 };
     let tmin = Infinity, tmax = -Infinity, vmin = Infinity, vmax = -Infinity;
     series.forEach(s => s.points.forEach(p => {
       tmin = Math.min(tmin, p.t); tmax = Math.max(tmax, p.t); vmin = Math.min(vmin, p.v); vmax = Math.max(vmax, p.v);
@@ -1246,8 +1214,9 @@ const Charts = (() => {
     // Axe X (dates)
     ctx.textAlign = 'center';
     const span = tmax - tmin;
-    for (let i = 0; i <= 5; i++) {
-      const t = tmin + span * i / 5, x = X(t);
+    const nx = small ? 3 : 5;
+    for (let i = 0; i <= nx; i++) {
+      const t = tmin + span * i / nx, x = X(t);
       ctx.fillStyle = cText;
       ctx.fillText(span < 2 * DAY ? new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : UI.dateShort(t), clamp(x, P.l + 24, W - P.r - 24), H - 10);
     }
@@ -1287,7 +1256,7 @@ const Charts = (() => {
     if (o.endLabels) {
       const ends = vis.filter(s => s.pts.length).map(s => { const p = s.pts[s.pts.length - 1]; return { s, x: X(p.t), y: Y(p.v), v: p.v }; })
         .sort((a, b) => a.y - b.y);
-      ends.forEach((e, i) => { e.ly = i ? Math.max(e.y, ends[i - 1].ly + 18) : e.y; });
+      ends.forEach((e, i) => { e.ly = i ? Math.max(e.y, ends[i - 1].ly + (small ? 26 : 18)) : e.y; });
       const over = ends.length ? ends[ends.length - 1].ly - (H - P.b) : 0;
       if (over > 0) ends.forEach(e => e.ly -= over);
       ends.forEach((e, i) => {
@@ -1296,6 +1265,12 @@ const Charts = (() => {
         ctx.strokeStyle = e.s.color; ctx.globalAlpha = .5; ctx.beginPath(); ctx.moveTo(e.x + 6, e.y); ctx.lineTo(W - P.r + 4, e.ly); ctx.stroke(); ctx.globalAlpha = 1;
         const rank = vis.length > 1 ? `${[...ends].sort((a, b) => b.v - a.v).indexOf(e) + 1}. ` : '';
         ctx.textAlign = 'left'; ctx.fillStyle = e.s.color; ctx.font = '600 12px "Segoe UI", system-ui';
+        if (small) {   // mobile : nom puis valeur sur deux lignes
+          const first = `${rank}${e.s.name.split(' ')[0]}`.slice(0, 12);
+          ctx.font = '600 11px "Segoe UI", system-ui'; ctx.fillText(first, W - P.r + 8, e.ly - 6);
+          ctx.font = '10px "Segoe UI", system-ui'; ctx.fillStyle = cFg; ctx.fillText(yFmt(e.v), W - P.r + 8, e.ly + 6);
+          return;
+        }
         ctx.fillText(`${rank}${e.s.name}`.slice(0, 16), W - P.r + 8, e.ly - 1);
         ctx.font = '11px "Segoe UI", system-ui'; ctx.fillStyle = cFg;
         ctx.fillText(yFmt(e.v), W - P.r + 8 + Math.min(ctx.measureText(`${rank}${e.s.name}`.slice(0, 16)).width + 30, 100), e.ly - 1);
@@ -1339,7 +1314,8 @@ const Charts = (() => {
     const items = o.items || [], fmt = o.fmt || (v => UI.num(v));
     const cText = css('--muted'), cFg = css('--text'), cGrid = css('--chart-grid');
     if (!items.length) { ctx.fillStyle = cText; ctx.textAlign = 'center'; ctx.fillText(o.empty || 'Pas encore de données', W / 2, H / 2); return; }
-    const L = 96, R = items.some(i => i.extra) ? 190 : 100, rowH = (H - 8) / items.length;
+    const small = W < 520;
+    const L = small ? 74 : 96, R = items.some(i => i.extra) ? (small ? 130 : 190) : (small ? 76 : 100), rowH = (H - 8) / items.length;
     const max = Math.max(...items.map(i => Math.abs(i.v)), 1e-9);
     const neg = items.some(i => i.v < 0);
     const zeroX = neg ? L + (W - L - R) / 2 : L;
@@ -1348,7 +1324,7 @@ const Charts = (() => {
     ctx.strokeStyle = cGrid; ctx.beginPath(); ctx.moveTo(zeroX + .5, 0); ctx.lineTo(zeroX + .5, H); ctx.stroke();
     items.forEach((it, i) => {
       const y = 4 + i * rowH, bh = Math.min(18, rowH * .62), cy = y + rowH / 2;
-      ctx.fillStyle = cText; ctx.textAlign = 'right'; ctx.fillText(String(it.label).slice(0, 14), L - 10, cy);
+      ctx.fillStyle = cText; ctx.textAlign = 'right'; ctx.fillText(String(it.label).slice(0, small ? 10 : 14), L - 10, cy);
       const w = it.v * scale;
       ctx.fillStyle = it.color || (it.v >= 0 ? css('--green') : css('--red'));
       ctx.beginPath(); ctx.roundRect ? ctx.roundRect(Math.min(zeroX, zeroX + w), cy - bh / 2, Math.abs(w) || 1, bh, 4) : ctx.rect(Math.min(zeroX, zeroX + w), cy - bh / 2, Math.abs(w) || 1, bh); ctx.fill();
@@ -1383,38 +1359,125 @@ const Charts = (() => {
 })();
 
 /* =====================================================================
-   11. TICKER — bandeau défilant (cours + annonces)
+   11. TICKER — bandeau défilant : COURS RÉELS + annonces
    ---------------------------------------------------------------------
-   Les cours sont SIMULÉS à partir des prix saisis en admin. Pour des
-   cours réels, remplacez tick() par un appel à une API de marché
-   (voir README › Bandeau).
+   Les symboles sont réglés dans Admin › Bandeau (ex. "BTC/USD, EUR/USD").
+   • En ligne : GET /api/quotes (le serveur interroge CoinGecko/Binance,
+     la BCE via Frankfurter et Twelve Data, avec mise en cache).
+   • Mode démo : le navigateur interroge directement CoinGecko et
+     Frankfurter (cryptos + Forex uniquement).
+   Les cours sont rafraîchis toutes les 60 s (CONFIG.quotesRefreshSeconds).
+   Aucun prix n'est inventé : un symbole sans cours affiche « — ».
    ===================================================================== */
+const Quotes = (() => {
+  const CG = { BTC: 'bitcoin', ETH: 'ethereum', SOL: 'solana', BNB: 'binancecoin', XRP: 'ripple', ADA: 'cardano', DOGE: 'dogecoin',
+    AVAX: 'avalanche-2', DOT: 'polkadot', LTC: 'litecoin', TRX: 'tron', LINK: 'chainlink', TON: 'the-open-network', SHIB: 'shiba-inu', PAXG: 'pax-gold' };
+  const XOF_PER_EUR = 655.957;
+  let data = {}, at = 0, inflight = null, lastKey = '';
+
+  const split = s => { const [base, quote = ''] = s.split('/'); return { base, quote }; };
+
+  /** Mode démo : appels directs depuis le navigateur */
+  async function direct(syms) {
+    const out = {};
+    const crypto = syms.filter(s => CG[split(s).base] || (split(s).base === 'XAU'));
+    const fx = syms.filter(s => !crypto.includes(s) && /^[A-Z]{3}\/[A-Z]{3}$/.test(s));
+    const jobs = [];
+    if (crypto.length) {
+      const ids = [...new Set(crypto.map(s => split(s).base === 'XAU' ? 'pax-gold' : CG[split(s).base]))];
+      jobs.push(fetch(`https://api.coingecko.com/api/v3/simple/price?ids=${ids.join(',')}&vs_currencies=usd,eur&include_24hr_change=true`)
+        .then(r => r.json()).then(d => crypto.forEach(s => {
+          const { base, quote } = split(s), x = d[base === 'XAU' ? 'pax-gold' : CG[base]]; if (!x) return;
+          const c = quote === 'EUR' ? 'eur' : 'usd';
+          out[s] = { price: x[c], change: x[c + '_24h_change'], src: base === 'XAU' ? 'PAXG (≈ or)' : 'CoinGecko' };
+        })));
+    }
+    if (fx.length) {
+      const from = new Date(Date.now() - 10 * DAY).toISOString().slice(0, 10);
+      jobs.push(fetch(`https://api.frankfurter.dev/v1/${from}..?base=EUR`).then(r => r.json()).then(d => {
+        const dates = Object.keys(d.rates || {}).sort(); if (!dates.length) return;
+        const last = d.rates[dates[dates.length - 1]], prev = d.rates[dates[dates.length - 2]] || last;
+        const k = (r, c) => c === 'EUR' ? 1 : c === 'XOF' ? XOF_PER_EUR : r[c];
+        fx.forEach(s => {
+          const { base, quote } = split(s);
+          const a = k(last, base), b = k(last, quote), pa = k(prev, base), pb = k(prev, quote);
+          if (a && b) out[s] = { price: b / a, change: ((b / a) / (pb / pa) - 1) * 100, src: 'BCE ' + dates[dates.length - 1] };
+        });
+      }));
+    }
+    await Promise.allSettled(jobs);
+    return out;
+  }
+
+  async function load(syms) {
+    const key = syms.join(',');
+    const fresh = Date.now() - at < CONFIG.quotesRefreshSeconds * 1000 * 0.9;
+    if (key === lastKey && fresh) return data;
+    if (inflight && key === lastKey) return inflight;
+    lastKey = key;
+    inflight = (async () => {
+      try {
+        const r = Backend.remote ? (await Backend.api('quotes?symbols=' + encodeURIComponent(key))).quotes : await direct(syms);
+        data = { ...data, ...r }; at = Date.now();
+      } catch (e) { console.warn('Cours indisponibles', e.message); }
+      inflight = null;
+      return data;
+    })();
+    return inflight;
+  }
+  return { load, get: s => data[s] };
+})();
+
 const Ticker = {
+  /** "BTC/USD, eurusd, XAU/USD:2645" → ['BTC/USD', 'EURUSD', 'XAU/USD'] (les anciens « :prix » sont ignorés) */
+  symbols(str = Store.settings().tickerSymbols) {
+    return [...new Set(String(str || '').split(',').map(x => x.split(':')[0].trim().toUpperCase()).filter(Boolean)
+      .map(s => /^[A-Z]{6}$/.test(s) ? s.slice(0, 3) + '/' + s.slice(3) : s))];
+  },
+  fmt(v) {
+    if (v == null || !Number.isFinite(+v)) return '—';
+    const a = Math.abs(v);
+    return UI.num(v, a >= 1000 ? 2 : a >= 10 ? 2 : a >= 1 ? 4 : a >= 0.01 ? 5 : 8);
+  },
+  paint(el) {
+    $$('.tk-item[data-s]', el).forEach(n => {
+      const q = Quotes.get(n.dataset.s);
+      const p = $('.tk-p', n), c = $('.tk-c', n);
+      const prev = p.dataset.v ? +p.dataset.v : null;
+      if (!q || q.price == null) { p.textContent = '—'; c.textContent = ''; n.title = 'Cours indisponible'; return; }
+      p.textContent = Ticker.fmt(q.price);
+      if (prev != null && prev !== q.price) { n.classList.remove('flash-up', 'flash-down'); void n.offsetWidth; n.classList.add(q.price > prev ? 'flash-up' : 'flash-down'); }
+      p.dataset.v = q.price;
+      c.textContent = q.change == null ? '' : UI.pct(q.change);
+      c.className = 'tk-c ' + UI.cls(q.change);
+      n.title = `Source : ${q.src || '—'}`;
+    });
+  },
   mount(el) {
     if (!el) return;
-    clearInterval(el._iv);
     const st = Store.settings();
     const anns = Store.where('announcements', a => a.active);
-    const syms = String(st.tickerSymbols || '').split(',').map(x => x.split(':').map(s => s.trim()))
-      .filter(([s, p]) => s && Number.isFinite(Utils.parseNum(p)))
-      .map(([s, p]) => ({ s, p0: Utils.parseNum(p), p: Utils.parseNum(p) }));
-    if (!st.tickerEnabled || (!syms.length && !anns.length)) { el.hidden = true; return; }
+    const syms = Ticker.symbols(st.tickerSymbols);
+    if (!st.tickerEnabled || (!syms.length && !anns.length)) { clearInterval(el._iv); el.hidden = true; el._sig = ''; return; }
     el.hidden = false;
+    // Contenu identique (rechargement des données) : on garde l'animation en cours
+    const sig = JSON.stringify([syms, anns.map(a => a.text)]);
+    if (el._sig === sig && $('.tk-track', el)) { Ticker.paint(el); return; }
+    clearInterval(el._iv);
+    el._sig = sig;
     const items = [];
-    syms.forEach((x, i) => {
-      items.push(`<span class="tk-item"><b>${UI.esc(x.s)}</b> <span class="tk-p" data-i="${i}">${UI.price(x.p)}</span> <span class="tk-c" data-i="${i}">0,00 %</span></span>`);
+    syms.forEach((s, i) => {
+      items.push(`<span class="tk-item" data-s="${UI.esc(s)}"><b>${UI.esc(s)}</b> <span class="tk-p">…</span> <span class="tk-c"></span></span>`);
       if (anns.length && i % 3 === 2) items.push(`<span class="tk-ann">📣 ${UI.esc(anns[(i / 3 | 0) % anns.length].text)}</span>`);
     });
-    if (!syms.length) anns.forEach(a => items.push(`<span class="tk-ann">📣 ${UI.esc(a.text)}</span>`));
-    if (syms.length && syms.length < 3) anns.forEach(a => items.push(`<span class="tk-ann">📣 ${UI.esc(a.text)}</span>`));
+    if (!syms.length || syms.length < 3) anns.forEach(a => items.push(`<span class="tk-ann">📣 ${UI.esc(a.text)}</span>`));
     const html = items.join('');
-    el.innerHTML = `<span class="tk-label">EN DIRECT</span><div class="tk-viewport"><div class="tk-track" style="--dur:${Math.max(25, items.length * 5)}s">${html}<span aria-hidden="true" class="tk-dup">${html}</span></div></div>`;
-    el._iv = setInterval(() => syms.forEach((x, i) => {
-      x.p *= 1 + (Math.random() - 0.5) * 0.0016;
-      const ch = (x.p / x.p0 - 1) * 100;
-      $$(`.tk-p[data-i="${i}"]`, el).forEach(n => n.textContent = UI.price(x.p));
-      $$(`.tk-c[data-i="${i}"]`, el).forEach(n => { n.textContent = UI.pct(ch); n.className = 'tk-c ' + UI.cls(ch); });
-    }), 2000);
+    el.innerHTML = `<span class="tk-label">MARCHÉS</span><div class="tk-viewport"><div class="tk-track" style="--dur:${Math.max(30, items.length * 6)}s">${html}<span aria-hidden="true" class="tk-dup">${html}</span></div></div>`;
+    if (!syms.length) return;
+    const refresh = () => Quotes.load(syms).then(() => el.isConnected && Ticker.paint(el));
+    Ticker.paint(el);
+    refresh();
+    el._iv = setInterval(() => { if (!el.isConnected) return clearInterval(el._iv); if (!document.hidden) refresh(); }, CONFIG.quotesRefreshSeconds * 1000);
   },
 };
 
@@ -1449,8 +1512,8 @@ const Seed = {
     const LESSONS = ['Attendre la confirmation.', 'Respecter la taille de position.', 'Ne pas déplacer le stop.', 'Bonne patience, à reproduire.', 'Éviter de trader pendant les news.', ''];
     const TAGS = ['plan', 'londres', 'new-york', 'asie', 'news', 'erreur', 'a-revoir', 'top'];
 
-    // Administrateur de démo (mode navigateur uniquement : avec Supabase,
-    // l'admin est un vrai compte déclaré dans la table admin_emails)
+    // Administrateur de démo (mode navigateur uniquement : en ligne,
+    // l'admin est un vrai compte dont l'e-mail figure dans ADMIN_EMAILS)
     if (!Backend.remote) Store.insert('users', Auth.newUser(CONFIG.adminEmails[0], {
       name: 'Administrateur', role: 'admin', status: 'active', public: false, color: '#f0b90b',
       initialCapital: 5000, startDate: start, createdAt: start,
@@ -1546,7 +1609,7 @@ const Seed = {
    DÉMARRAGE DU NOYAU
    ---------------------------------------------------------------------
    `Ready` est une promesse résolue quand les données sont chargées
-   (Supabase ou navigateur). js.js et trader.js attendent Ready.
+   (API Neon ou navigateur). js.js et trader.js attendent Ready.
    En cas d'échec, UI.fatal() affiche l'erreur dans la page.
    ===================================================================== */
 UI.fatal = (el, err) => {

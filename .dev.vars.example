@@ -1,0 +1,28 @@
+# =====================================================================
+# .dev.vars.example — modèle des secrets pour le développement LOCAL
+# ---------------------------------------------------------------------
+# 1. Copiez ce fichier en « .dev.vars » (même dossier)
+# 2. Remplissez les valeurs
+# 3. Lancez : npx wrangler pages dev
+# ⚠️ .dev.vars contient des secrets : il est exclu de Git (.gitignore).
+# =====================================================================
+
+# Chaîne de connexion Neon (Neon › Dashboard › Connect › « Pooled connection »)
+DATABASE_URL="postgresql://utilisateur:motdepasse@ep-xxxx-pooler.eu-central-1.aws.neon.tech/neondb?sslmode=require"
+
+# Administrateurs (séparés par des virgules)
+ADMIN_EMAILS="vous@exemple.com"
+
+# Envoi des codes de connexion : Resend OU Brevo
+RESEND_API_KEY=""
+BREVO_API_KEY=""
+MAIL_FROM="TradeArena <connexion@votre-domaine.com>"
+
+# Tests sans e-mail : le code s'affiche à l'écran. NE JAMAIS ACTIVER EN PRODUCTION.
+OTP_DEV_MODE="true"
+
+# Cours réels du bandeau (facultatif)
+TWELVEDATA_API_KEY=""
+COINGECKO_API_KEY=""
+# "twelvedata" = Forex en temps réel via Twelve Data (sinon taux BCE quotidiens)
+FOREX_SOURCE=""

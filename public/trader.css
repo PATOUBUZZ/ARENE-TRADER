@@ -157,7 +157,15 @@ textarea.code-input { height: auto; padding: 12px; line-height: 1.5; }
 }
 @media (max-width: 560px) {
   .grid-4 { grid-template-columns: 1fr; }
-  .app-top h1 { font-size: 16px; }
+  .app-top h1 { font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hide-xs { display: none; }
+  .app-top { padding-top: env(safe-area-inset-top); }
+  .view { padding: 12px 10px calc(60px + env(safe-area-inset-bottom)); }
+  .sidebar { width: min(84vw, 300px); padding-bottom: env(safe-area-inset-bottom); }
+  .map-grid { grid-template-columns: 1fr 1fr; }
+  .api-key { flex-wrap: wrap; }
+  .api-key code { flex-basis: 100%; overflow-wrap: anywhere; }
+  pre.code { font-size: 11px; }
   .steps li { grid-template-columns: 34px 1fr; }
   .steps li .btn { grid-column: 2; grid-row: auto; justify-self: start; margin-top: 6px; }
 }

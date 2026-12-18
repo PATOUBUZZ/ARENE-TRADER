@@ -646,7 +646,7 @@ ${esc(exampleBalance)}</pre>
   -H "Content-Type: application/json" \\
   -d '{"apiKey":"${esc(me.apiKey)}","type":"balance","balance":12450.8}'</pre></div>
       </div>
-      <h4>🧪 Testeur de webhook ${Backend.remote ? '(envoi réel à la fonction Supabase « ingest »)' : '(simulation locale)'}</h4>
+      <h4>🧪 Testeur de webhook ${Backend.remote ? '(envoi réel à l\'API /api/ingest)' : '(simulation locale)'}</h4>
       <p class="muted small">${Backend.remote ? 'Le JSON est envoyé à l\'adresse ci-dessus, exactement comme le ferait votre plateforme de trading.' : 'Collez un JSON et envoyez-le : il est traité par la même logique que la fonction serveur.'}</p>
       <textarea class="input code-input" id="hook" rows="9">${esc(exampleTrade)}</textarea>
       <div class="row" style="margin-top:10px"><button class="btn btn-primary" id="send-hook">Envoyer</button><button class="btn btn-ghost btn-sm" data-ex="trade">Exemple trade</button><button class="btn btn-ghost btn-sm" data-ex="balance">Exemple solde</button></div>
@@ -728,17 +728,18 @@ ${esc(exampleBalance)}</pre>
     try {
       let r;
       if (Backend.remote) {
-        // Appel réel de la fonction Edge (supabase/functions/ingest)
+        // Appel réel de l'API (functions/api → src/ingest.js), comme le ferait un EA / TradingView
         const res = await fetch(Backend.ingestUrl, {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json', apikey: CONFIG.supabase.anonKey, Authorization: 'Bearer ' + CONFIG.supabase.anonKey },
+          headers: { 'Content-Type': 'application/json' },
           body: $('#hook', view).value,
         });
         r = await res.json().catch(() => ({ error: `Réponse invalide (HTTP ${res.status})` }));
         if (!res.ok || r.error) throw new Error(r.error || `HTTP ${res.status}`);
+        await Store.reload();
       } else r = Ingest.handle($('#hook', view).value);
       UI.toast('✔ Reçu : ' + JSON.stringify(r), 'ok', 5000);
-    } catch (err) { UI.toast('✖ ' + (err.message === 'Failed to fetch' ? 'Fonction « ingest » injoignable : est-elle déployée ?' : err.message), 'err', 6000); }
+    } catch (err) { UI.toast('✖ ' + (err.message === 'Failed to fetch' ? 'API « ingest » injoignable : le site est-il bien déployé sur Cloudflare Pages ?' : err.message), 'err', 6000); }
   };
 }
 
@@ -868,24 +869,10 @@ function viewSettings(view, { query }) {
   };
   $('#del-account', view).onclick = async () => {
     if (!(await UI.confirm('Supprimer définitivement votre compte et toutes vos données ?', { ok: 'Supprimer mon compte', danger: true }))) return;
-    myTrades().forEach(t => (t.images || []).forEach(Images.remove));
-    if (Backend.remote) {
-      // Supabase : la fonction SQL supprime le compte de connexion et, en cascade, toutes les données
-      await Store.flush();
-      const { error } = await Backend.sb.rpc('delete_my_account');
-      if (error) return UI.toast('Suppression impossible : ' + error.message, 'err', 6000);
-      await Auth.logout(); location.href = 'index.html'; return;
-    }
-    const tradeIds = new Set(myTrades().map(t => t.id));
-    Store.batch(() => {
-      Store.removeWhere('trades', t => t.userId === me.id);
-      Store.removeWhere('cashflows', c => c.userId === me.id);
-      Store.removeWhere('comments', c => c.userId === me.id || tradeIds.has(c.tradeId));
-      Store.all('battles').forEach(b => { b.participants = b.participants.filter(id => id !== me.id); });
-      Store.removeWhere('battles', b => b.participants.length < 2);
-      Store.remove('users', me.id);
-    });
-    Auth.logout();
+    // En ligne : le serveur supprime le compte, toutes ses données (cascade SQL)
+    // et ses captures R2. En démo : suppression dans le navigateur.
+    try { await Auth.deleteAccount(); }
+    catch (err) { return UI.toast('Suppression impossible : ' + err.message, 'err', 6000); }
     location.href = 'index.html';
   };
 }

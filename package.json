@@ -1,0 +1,17 @@
+{
+  "name": "tradearena",
+  "version": "2.0.0",
+  "private": true,
+  "description": "Journal de trading, affrontements entre traders et formations — Cloudflare Pages + Neon PostgreSQL",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler pages dev",
+    "deploy": "wrangler pages deploy"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}
