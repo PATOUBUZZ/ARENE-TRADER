@@ -9,7 +9,7 @@
      3. Store ......... base de données : NEON PostgreSQL via l'API
                         Cloudflare (/api) ou navigateur (mode démo)
      4. Images ........ captures d'écran : Cloudflare R2 ou IndexedDB
-     5. Auth .......... connexion SANS mot de passe (code à usage unique)
+     5. Auth .......... connexion SANS mot de passe (Google / Cloudflare Access)
      6. Stats ......... calcul du capital, performance, drawdown, score
      7. Social ........ likes et commentaires sur les trades
      8. Ingest ........ réception automatique de données (webhook / API)
@@ -21,12 +21,12 @@
    🔌 BASE DE DONNÉES (détection automatique, CONFIG.backend = 'auto')
    • Site hébergé sur Cloudflare Pages avec l'API (dossier functions/) →
      mode SERVEUR : données dans Neon PostgreSQL, partagées entre tous
-     les visiteurs, connexion par code e-mail, captures dans R2.
+     les visiteurs, connexion Google (Cloudflare Access), captures dans R2.
    • Fichier ouvert en local (file://) ou API absente → mode DÉMO :
      tout reste dans ce navigateur.
    Installation : voir GUIDE-CLOUDFLARE-NEON.md.
    ⚠️ Aucun secret dans ce fichier : il est public. Les clés (Neon,
-      e-mail, Twelve Data) sont des variables Cloudflare côté serveur.
+      Cloudflare Access, Twelve Data) sont des variables Cloudflare côté serveur.
 
    Le démarrage est asynchrone : les pages attendent la promesse `Ready`
    (déclarée à la fin de ce fichier) avant d'afficher quoi que ce soit.
@@ -62,7 +62,7 @@ const CONFIG = {
   // ADMIN_EMAILS côté serveur (wrangler.toml / tableau de bord Cloudflare).
   adminEmails: ['admin@tradearena.local'],
 
-  // Connexion sans mot de passe
+  // Connexion par code (MODE DÉMO uniquement ; en ligne : Google)
   otpLength: 6,
   otpTTL: 10 * 60 * 1000,      // le code expire après 10 minutes
   otpMaxTries: 5,
@@ -575,12 +575,11 @@ const Images = (() => {
 /* =====================================================================
    5. AUTH — connexion sans mot de passe
    ---------------------------------------------------------------------
-   1) l'utilisateur saisit son e-mail → un code à usage unique est envoyé
-   2) il saisit le code → session créée (profil créé si nouvel e-mail)
-   • Mode serveur : le code est envoyé par e-mail (Resend ou Brevo) par
-     l'API ; la session est un cookie sécurisé HttpOnly. Le rôle admin
-     et le statut sont décidés CÔTÉ SERVEUR (variable ADMIN_EMAILS).
-   • Mode démo : le code est généré ici et affiché à l'écran.
+   • Mode serveur : « Continuer avec Google » → /api/auth/login, protégé
+     par Cloudflare Access (Google). Le serveur vérifie le jeton Access,
+     crée le compte si besoin et pose un cookie de session HttpOnly.
+     Le rôle admin et le statut sont décidés CÔTÉ SERVEUR (ADMIN_EMAILS).
+   • Mode démo : un code est généré ici et affiché à l'écran.
    Toutes les fonctions sont asynchrones (await Auth.requestCode(...)).
    ===================================================================== */
 const Auth = {
@@ -601,19 +600,16 @@ const Auth = {
   },
   isAdmin(u = Auth.current()) { return !!u && u.role === 'admin'; },
 
-  /**
-   * Étape 1 : demande d'un code.
-   * Retourne le code en mode démo (ou si le serveur est en OTP_DEV_MODE),
-   * null quand le code est envoyé par e-mail.
-   */
+  /** Mode serveur : connexion Google via Cloudflare Access (redirection) */
+  loginWithGoogle() {
+    location.href = CONFIG.apiBase + '/auth/login';
+  },
+
+  /** Mode démo, étape 1 : génère un code (affiché à l'écran) */
   async requestCode(email) {
     email = Auth.normalize(email);
     if (!Auth.validEmail(email)) throw new Error('Adresse e-mail invalide');
-
-    if (Backend.remote) {
-      const r = await Backend.api('auth/request', { method: 'POST', body: { email } });
-      return r.devCode || null;
-    }
+    if (Backend.remote) throw new Error('En ligne, la connexion se fait avec Google.');
 
     const st = Store.settings();
     const user = Store.all('users').find(u => u.email === email);
@@ -629,16 +625,11 @@ const Auth = {
     return code;
   },
 
-  /** Étape 2 : vérification du code → { user, isNew } */
+  /** Mode démo, étape 2 : vérification du code → { user, isNew } */
   async verify(email, code, remember = true) {
     email = Auth.normalize(email);
     code = String(code || '').replace(/\D/g, '');
-
-    if (Backend.remote) {
-      const r = await Backend.api('auth/verify', { method: 'POST', body: { email, code } });
-      await Store.reload();                     // données privées désormais visibles
-      return { user: Store.get('users', r.user.id) || r.user, isNew: !!r.isNew };
-    }
+    if (Backend.remote) throw new Error('En ligne, la connexion se fait avec Google.');
 
     const otp = Store.all('otps').find(o => o.email === email);
     if (!otp || otp.exp < Date.now()) throw new Error('Code expiré : demandez-en un nouveau.');
@@ -692,6 +683,8 @@ const Auth = {
   async logout() {
     if (Backend.remote) {
       try { await Backend.api('auth/logout', { method: 'POST' }); } catch {}
+      // Ferme aussi la session Cloudflare Access (sinon Google n'est pas redemandé)
+      try { await fetch('/cdn-cgi/access/logout', { credentials: 'include', redirect: 'manual' }); } catch {}
       Auth._uid = null;
       try { await Store.reload(); } catch {}      // retire du cache les données privées
       return;

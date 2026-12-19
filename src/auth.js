@@ -1,29 +1,34 @@
 /* =====================================================================
-   src/auth.js — connexion SANS mot de passe (code à usage unique)
+   src/auth.js — connexion SANS mot de passe : Google via Cloudflare Access
    ---------------------------------------------------------------------
-   1. POST /api/auth/request { email }
-        → génère un code à 6 chiffres, le stocke HACHÉ (table otps)
-          et l'envoie par e-mail (Resend ou Brevo).
-   2. POST /api/auth/verify { email, code }
-        → vérifie le code (5 essais max, valable 10 min), crée le compte
-          si besoin, ouvre une session : cookie « ta_session » HttpOnly
-          (inaccessible au JavaScript, donc protégé contre le vol XSS).
+   Principe :
+   1. Le bouton « Continuer avec Google » ouvre GET /api/auth/login.
+      Ce chemin (et lui seul) est protégé par une application
+      Cloudflare Access (Zero Trust) dont le fournisseur d'identité est
+      Google. Cloudflare affiche l'écran de connexion Google, puis laisse
+      passer la requête en ajoutant l'en-tête signé
+      « Cf-Access-Jwt-Assertion » (jeton JWT RS256).
+   2. Le serveur VÉRIFIE ce jeton (signature avec les clés publiques de
+      votre équipe Access, audience ACCESS_AUD, émetteur, expiration),
+      lit l'adresse Gmail, crée le compte si besoin et ouvre une session :
+      cookie « ta_session » HttpOnly (inaccessible au JavaScript).
    3. POST /api/auth/logout → supprime la session.
 
-   Le rôle administrateur est attribué CÔTÉ SERVEUR aux adresses listées
-   dans la variable d'environnement ADMIN_EMAILS.
+   Variables d'environnement :
+     ACCESS_TEAM_DOMAIN  ex. « monequipe.cloudflareaccess.com »
+     ACCESS_AUD          « Application Audience (AUD) Tag » de l'application
+     ADMIN_EMAILS        adresses administrateurs (séparées par des virgules)
+     AUTH_DEV_MODE       "true" = connexion sans Google, UNIQUEMENT sur
+                         localhost (wrangler pages dev). Ignoré en ligne.
    ===================================================================== */
 import {
-  HttpError, json, uid, newUUID, randomToken, randomDigits, sha256, getCookie, cookie,
+  HttpError, json, uid, newUUID, randomToken, sha256, getCookie, cookie,
   normEmail, validEmail, isAdminEmail,
 } from './util.js';
 import { toRow, fromRow, insertRows, settingsWithDefaults, bumpVersion } from './db.js';
 
 export const SESSION_COOKIE = 'ta_session';
 const SESSION_DAYS = 30;
-const OTP_TTL = 10 * 60 * 1000;
-const OTP_MAX_TRIES = 5;
-const OTP_MAX_PER_HOUR = 5;
 const PALETTE = ['#4c8dff', '#16c784', '#f0b90b', '#ea3943', '#b07cff', '#00c2d1', '#ff7a45', '#ff4fa3', '#9ccc65', '#8d99ff'];
 
 /** Utilisateur connecté (ou null) d'après le cookie de session */
@@ -43,108 +48,108 @@ export async function getSession(request, env, sql) {
 }
 
 /* ---------------------------------------------------------------------
-   Envoi d'e-mail : Resend (prioritaire) ou Brevo
+   Vérification du jeton Cloudflare Access (JWT RS256)
    --------------------------------------------------------------------- */
-function parseFrom(from) {
-  const m = String(from || '').match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
-  return m ? { name: m[1].replace(/^"|"$/g, '') || 'TradeArena', email: m[2] } : { name: 'TradeArena', email: String(from || '').trim() };
+export function teamDomain(env) {
+  const d = String(env.ACCESS_TEAM_DOMAIN || '').trim().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (!d) return '';
+  return d.includes('.') ? d : `${d}.cloudflareaccess.com`;
 }
 
-export function mailProvider(env) {
-  return env.RESEND_API_KEY ? 'resend' : env.BREVO_API_KEY ? 'brevo' : null;
+/** État de la configuration (pour /api/health) */
+export function authStatus(env) {
+  if (teamDomain(env) && env.ACCESS_AUD) return 'google (cloudflare access)';
+  if (String(env.AUTH_DEV_MODE).toLowerCase() === 'true') return 'mode test (localhost uniquement)';
+  return 'non configuré';
 }
 
-async function sendMail(env, { to, subject, html, text }) {
-  const provider = mailProvider(env);
-  if (!provider) return false;
-  if (!env.MAIL_FROM) throw new HttpError(500, 'Configuration incomplète : MAIL_FROM est absent (ex. "TradeArena <connexion@votre-domaine.com>").');
-  let res;
-  if (provider === 'resend') {
-    res = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ from: env.MAIL_FROM, to: [to], subject, html, text }),
-    });
-  } else {
-    res = await fetch('https://api.brevo.com/v3/smtp/email', {
-      method: 'POST',
-      headers: { 'api-key': env.BREVO_API_KEY, 'Content-Type': 'application/json', Accept: 'application/json' },
-      body: JSON.stringify({ sender: parseFrom(env.MAIL_FROM), to: [{ email: to }], subject, htmlContent: html, textContent: text }),
-    });
+const b64url = s => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(s.length / 4) * 4, '=')), c => c.charCodeAt(0));
+const b64urlJson = s => JSON.parse(new TextDecoder().decode(b64url(s)));
+
+let certsCache = { domain: '', at: 0, keys: [] };
+async function accessKeys(domain, force = false) {
+  if (!force && certsCache.domain === domain && Date.now() - certsCache.at < 3600e3) return certsCache.keys;
+  const res = await fetch(`https://${domain}/cdn-cgi/access/certs`);
+  if (!res.ok) throw new HttpError(502, `Clés Cloudflare Access introuvables (${res.status}) : vérifiez ACCESS_TEAM_DOMAIN.`);
+  const { keys = [] } = await res.json();
+  certsCache = { domain, at: Date.now(), keys };
+  return keys;
+}
+
+async function verifyAccessJwt(env, token) {
+  const domain = teamDomain(env);
+  const parts = String(token || '').split('.');
+  if (parts.length !== 3) throw new HttpError(401, 'Jeton Cloudflare Access invalide.');
+  let header, payload;
+  try { header = b64urlJson(parts[0]); payload = b64urlJson(parts[1]); }
+  catch { throw new HttpError(401, 'Jeton Cloudflare Access illisible.'); }
+  if (header.alg !== 'RS256') throw new HttpError(401, 'Algorithme de jeton non accepté.');
+
+  let jwk = (await accessKeys(domain)).find(k => k.kid === header.kid);
+  if (!jwk) jwk = (await accessKeys(domain, true)).find(k => k.kid === header.kid);   // rotation des clés
+  if (!jwk) throw new HttpError(401, 'Jeton signé par une clé inconnue.');
+
+  const key = await crypto.subtle.importKey('jwk', jwk, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['verify']);
+  const ok = await crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, b64url(parts[2]),
+    new TextEncoder().encode(parts[0] + '.' + parts[1]));
+  if (!ok) throw new HttpError(401, 'Signature du jeton invalide.');
+
+  const now = Math.floor(Date.now() / 1000);
+  const aud = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if (!aud.includes(env.ACCESS_AUD)) throw new HttpError(401, 'Jeton destiné à une autre application (ACCESS_AUD).');
+  if (payload.iss !== `https://${domain}`) throw new HttpError(401, 'Émetteur du jeton inattendu.');
+  if (!payload.exp || payload.exp < now - 30) throw new HttpError(401, 'Connexion expirée : recommencez.');
+  if (payload.nbf && payload.nbf > now + 30) throw new HttpError(401, 'Jeton pas encore valide.');
+  const email = normEmail(payload.email);
+  if (!validEmail(email)) throw new HttpError(401, 'Aucune adresse e-mail dans le jeton (connexion par jeton de service refusée).');
+  return email;
+}
+
+const isLocalhost = request => /^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(request.url).hostname);
+
+/** Adresse e-mail authentifiée par Cloudflare Access (ou mode test local) */
+async function authenticatedEmail(request, env, url) {
+  const jwt = request.headers.get('Cf-Access-Jwt-Assertion') || getCookie(request, 'CF_Authorization');
+  if (jwt && teamDomain(env) && env.ACCESS_AUD) return verifyAccessJwt(env, jwt);
+
+  if (String(env.AUTH_DEV_MODE).toLowerCase() === 'true' && isLocalhost(request)) {
+    const email = normEmail(url.searchParams.get('email'));
+    return validEmail(email) ? email : null;          // null → formulaire de test
   }
-  if (!res.ok) {
-    const detail = (await res.text()).slice(0, 300);
-    console.error('Envoi e-mail impossible', provider, res.status, detail);
-    throw new HttpError(502, `L'e-mail n'a pas pu être envoyé (${provider} ${res.status}). Vérifiez la clé API et le domaine d'envoi.`);
+  if (!teamDomain(env) || !env.ACCESS_AUD) {
+    throw new HttpError(500, 'Connexion Google non configurée : ACCESS_TEAM_DOMAIN et ACCESS_AUD sont requis (guide, étape 6).');
   }
-  return true;
-}
-
-function codeEmail(code, siteName) {
-  const text = `Votre code de connexion ${siteName} : ${code}\n\nIl est valable 10 minutes. Si vous n'avez rien demandé, ignorez cet e-mail.`;
-  const html = `<div style="font-family:Segoe UI,Arial,sans-serif;max-width:460px;margin:auto;padding:24px;color:#1b2333">
-    <h2 style="margin:0 0 12px">${siteName}</h2>
-    <p>Voici votre code de connexion :</p>
-    <p style="font-size:32px;letter-spacing:8px;font-weight:700;background:#f1f4fa;padding:14px 0;text-align:center;border-radius:10px">${code}</p>
-    <p style="color:#667">Il est valable 10 minutes. Si vous n'avez rien demandé, ignorez simplement cet e-mail.</p></div>`;
-  return { text, html };
+  throw new HttpError(401, 'Le chemin /api/auth/login n\'est pas protégé par Cloudflare Access (guide, étape 6).');
 }
 
 /* ---------------------------------------------------------------------
-   Étape 1 : demande de code
+   Connexion : GET /api/auth/login → redirection vers le site
    --------------------------------------------------------------------- */
-export async function requestCode(request, env, sql, body) {
-  const email = normEmail(body.email);
-  if (!validEmail(email)) throw new HttpError(400, 'Adresse e-mail invalide');
-  const st = await settingsWithDefaults(sql);
-  const [userRow] = await sql.query('select id, role, status from users where email = $1', [email]);
-  const admin = isAdminEmail(env, email) || userRow?.role === 'admin';
-  if (st.maintenance && !admin) throw new HttpError(503, st.maintenanceMessage);
-  if (userRow?.status === 'banned') throw new HttpError(403, 'Ce compte a été suspendu. Contactez un administrateur.');
-  if (!userRow && !st.allowSignup && !admin) throw new HttpError(403, 'Les inscriptions sont actuellement fermées.');
+const redirect = (location, headers = {}) => new Response(null, { status: 302, headers: { Location: location, 'Cache-Control': 'no-store', ...headers } });
+const loginError = msg => redirect('/index.html#/connexion?erreur=' + encodeURIComponent(msg));
 
-  // Limitation : 5 demandes par heure et par adresse
-  const now = Date.now();
-  const [{ n }] = await sql.query('select count(*)::int as n from otp_requests where email = $1 and at > $2', [email, now - 3600e3]);
-  if (n >= OTP_MAX_PER_HOUR) throw new HttpError(429, 'Trop de demandes de code : réessayez dans une heure.');
+const devForm = () => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Connexion de test</title><body style="font-family:system-ui;max-width:420px;margin:60px auto;padding:0 16px">
+<h2>Connexion de test (localhost)</h2><p>AUTH_DEV_MODE est actif : en ligne, cette étape est remplacée par Google.</p>
+<form method="get"><input name="email" type="email" required placeholder="vous@gmail.com" style="width:100%;padding:10px;font-size:16px">
+<button style="margin-top:12px;padding:10px 16px;font-size:16px">Se connecter</button></form></body>`,
+  { headers: { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store' } });
 
-  const code = randomDigits(6);
-  await sql.query(
-    `insert into otps (email, code_hash, exp, tries, created_at) values ($1, $2, $3, 0, $4)
-     on conflict (email) do update set code_hash = excluded.code_hash, exp = excluded.exp, tries = 0, created_at = excluded.created_at`,
-    [email, await sha256(email + ':' + code), now + OTP_TTL, now]);
-  await sql.query('insert into otp_requests (email, at) values ($1, $2)', [email, now]);
-  // Ménage occasionnel des anciennes demandes
-  if (Math.random() < 0.05) await sql.query('delete from otp_requests where at < $1', [now - 86400e3]);
-
-  const sent = await sendMail(env, { to: email, subject: `Votre code de connexion : ${code}`, ...codeEmail(code, st.siteName || 'TradeArena') });
-  if (sent) return { ok: true };
-  if (String(env.OTP_DEV_MODE).toLowerCase() === 'true') return { ok: true, devCode: code };   // tests uniquement !
-  throw new HttpError(500, 'Aucun service d\'e-mail configuré (RESEND_API_KEY ou BREVO_API_KEY). Voir le guide, étape 6.');
-}
-
-/* ---------------------------------------------------------------------
-   Étape 2 : vérification du code → session
-   --------------------------------------------------------------------- */
-export async function verifyCode(request, env, sql, body) {
-  const email = normEmail(body.email);
-  const code = String(body.code || '').replace(/\D/g, '');
-  const [otp] = await sql.query('select * from otps where email = $1', [email]);
-  if (!otp || Number(otp.exp) < Date.now()) throw new HttpError(400, 'Code expiré : demandez-en un nouveau.');
-  if (otp.code_hash !== await sha256(email + ':' + code)) {
-    const tries = otp.tries + 1;
-    if (tries >= OTP_MAX_TRIES) {
-      await sql.query('delete from otps where email = $1', [email]);
-      throw new HttpError(400, 'Trop d\'essais : demandez un nouveau code.');
-    }
-    await sql.query('update otps set tries = $2 where email = $1', [email, tries]);
-    throw new HttpError(400, `Code incorrect (${OTP_MAX_TRIES - tries} essai(s) restant(s))`);
-  }
-  await sql.query('delete from otps where email = $1', [email]);
+export async function login(request, env, sql) {
+  const url = new URL(request.url);
+  let email;
+  try { email = await authenticatedEmail(request, env, url); }
+  catch (err) { if (err instanceof HttpError) return loginError(err.message); throw err; }
+  if (!email) return devForm();
 
   const st = await settingsWithDefaults(sql);
   const adminByEnv = isAdminEmail(env, email);
   let [row] = await sql.query('select * from users where email = $1', [email]);
+  const admin = adminByEnv || row?.role === 'admin';
+  if (st.maintenance && !admin) return loginError(st.maintenanceMessage || 'Site en maintenance');
+  if (row?.status === 'banned') return loginError('Ce compte a été suspendu. Contactez un administrateur.');
+  if (!row && !st.allowSignup && !admin) return loginError('Les inscriptions sont actuellement fermées.');
+
   let isNew = false;
   const now = Date.now();
   if (!row) {
@@ -168,17 +173,18 @@ export async function verifyCode(request, env, sql, body) {
     await sql.query(`update users set role = 'admin' where id = $1`, [row.id]);
     row.role = 'admin';
   }
-  if (row.status === 'pending') throw new HttpError(403, 'Votre compte est en attente de validation par un administrateur.');
-  if (row.status === 'banned') throw new HttpError(403, 'Ce compte a été suspendu.');
+  if (row.status === 'pending') return loginError('Votre compte est en attente de validation par un administrateur.');
+  if (row.status === 'banned') return loginError('Ce compte a été suspendu.');
 
   const token = randomToken(32);
   await sql.query('insert into sessions (token_hash, user_id, exp, created_at) values ($1, $2, $3, $4)',
     [await sha256(token), row.id, now + SESSION_DAYS * 864e5, now]);
   await sql.query('update users set last_login = $2 where id = $1', [row.id, now]);
+  await insertRows(sql, 'logs', [{ id: uid(), user_id: row.id, action: 'Connexion', detail: email, created_at: now }]);
   if (Math.random() < 0.05) await sql.query('delete from sessions where exp < $1', [now]);
 
-  return json({ ok: true, isNew, user: { id: row.id, name: row.name, role: row.role } }, 200,
-    { 'Set-Cookie': cookie(SESSION_COOKIE, token, { maxAge: SESSION_DAYS * 86400, request }) });
+  const dest = isNew ? '/trader.html#/reglages?bienvenue=1' : row.role === 'admin' ? '/trader.html#/admin' : '/trader.html';
+  return redirect(dest, { 'Set-Cookie': cookie(SESSION_COOKIE, token, { maxAge: SESSION_DAYS * 86400, request }) });
 }
 
 export async function logout(request, env, sql) {

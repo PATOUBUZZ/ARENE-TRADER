@@ -13,13 +13,13 @@ DATABASE_URL="postgresql://utilisateur:motdepasse@ep-xxxx-pooler.eu-central-1.aw
 # Administrateurs (séparés par des virgules)
 ADMIN_EMAILS="vous@exemple.com"
 
-# Envoi des codes de connexion : Resend OU Brevo
-RESEND_API_KEY=""
-BREVO_API_KEY=""
-MAIL_FROM="TradeArena <connexion@votre-domaine.com>"
+# Connexion Google via Cloudflare Access (inutile en local si AUTH_DEV_MODE="true")
+ACCESS_TEAM_DOMAIN=""
+ACCESS_AUD=""
 
-# Tests sans e-mail : le code s'affiche à l'écran. NE JAMAIS ACTIVER EN PRODUCTION.
-OTP_DEV_MODE="true"
+# Tests en local : un petit formulaire remplace Google (fonctionne UNIQUEMENT
+# sur localhost / 127.0.0.1, ignoré en ligne).
+AUTH_DEV_MODE="true"
 
 # Cours réels du bandeau (facultatif)
 TWELVEDATA_API_KEY=""

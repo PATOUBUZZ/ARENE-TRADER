@@ -4,7 +4,7 @@ Ce guide vous emmène **de zéro à un site en ligne**. Les étapes sont à suiv
 
 > 💡 **À savoir avant de commencer**
 > - Vous pouvez tester le site **sans rien installer** : ouvrez `public/index.html` dans votre navigateur. C'est le **mode démo** : les données restent dans le navigateur, et le code de connexion s'affiche à l'écran.
-> - Une fois en ligne, le site passe **tout seul** en mode serveur : base Neon, e-mails, captures dans R2. Aucune ligne de code à modifier.
+> - Une fois en ligne, le site passe **tout seul** en mode serveur : base Neon, connexion Google (Cloudflare Access), captures dans R2. Aucune ligne de code à modifier.
 
 ---
 
@@ -16,7 +16,7 @@ Ce guide vous emmène **de zéro à un site en ligne**. Les étapes sont à suiv
 3. [Créer les tables (schema.sql)](#3-créer-les-tables)
 4. [Récupérer la chaîne de connexion](#4-récupérer-la-chaîne-de-connexion-database_url)
 5. [Cloudflare : compte + stockage R2 des captures](#5-cloudflare--compte-et-stockage-r2)
-6. [E-mails des codes de connexion (Resend ou Brevo)](#6-e-mails-des-codes-de-connexion)
+6. [Connexion Google (Cloudflare Access)](#6-connexion-google-cloudflare-access)
 7. [Cours réels du bandeau (Twelve Data, CoinGecko)](#7-cours-réels-du-bandeau)
 8. [Déployer sur Cloudflare Pages](#8-déployer-sur-cloudflare-pages)
 9. [Configurer les variables et secrets](#9-variables-et-secrets)
@@ -41,9 +41,12 @@ Ce guide vous emmène **de zéro à un site en ligne**. Les étapes sont à suiv
  │  functions/api/     → API (Pages Functions = Workers)        │
  │  src/               → code serveur (règles d'accès, auth…)   │
  └──────┬──────────────────┬─────────────────┬──────────────────┘
-        │ SQL (HTTPS)      │ captures         │ e-mails / cours
+        │ SQL (HTTPS)      │ captures         │ cours
         ▼                  ▼                  ▼
-   Neon PostgreSQL    Cloudflare R2     Resend/Brevo · CoinGecko · BCE · Twelve Data
+   Neon PostgreSQL    Cloudflare R2     CoinGecko · BCE · Twelve Data
+
+ Connexion : /api/auth/login est protégé par Cloudflare Access (Zero Trust)
+             → écran Google → jeton signé vérifié par src/auth.js → session
 ```
 
 | Dossier / fichier | Rôle |
@@ -51,7 +54,7 @@ Ce guide vous emmène **de zéro à un site en ligne**. Les étapes sont à suiv
 | `public/` | Le site : `index.html` (public), `trader.html` (espace trader + admin), CSS, JS |
 | `functions/api/[[route]].js` | Point d'entrée de l'API : toutes les adresses `/api/...` |
 | `src/router.js` | Aiguillage des routes de l'API |
-| `src/auth.js` | Connexion sans mot de passe : codes e-mail et sessions |
+| `src/auth.js` | Connexion sans mot de passe : Google via Cloudflare Access, et sessions |
 | `src/rules.js` | **Règles d'accès** : qui peut créer, modifier ou supprimer quoi |
 | `src/bootstrap.js` | Données envoyées à chaque visiteur, selon ses droits |
 | `src/quotes.js` | Cours réels du bandeau |
@@ -73,8 +76,9 @@ Ce guide vous emmène **de zéro à un site en ligne**. Les étapes sont à suiv
 |---|---|---|
 | Compte **Neon** (neon.com) | ✅ | Gratuit |
 | Compte **Cloudflare** (dash.cloudflare.com) | ✅ | Gratuit |
-| Compte **Resend** *ou* **Brevo** (envoi des codes) | ✅ pour un vrai site | Gratuit |
-| **Nom de domaine** (ex. `tradearena.com`) | Fortement conseillé : il est requis pour envoyer des e-mails à n'importe qui avec Resend | ≈ 10 à 15 $/an |
+| **Cloudflare Zero Trust** (Access, même compte Cloudflare) | ✅ pour la connexion | Gratuit jusqu'à **50 utilisateurs** (voir §13) |
+| Compte **Google Cloud** (identifiants OAuth pour « Se connecter avec Google ») | ✅ | Gratuit |
+| **Nom de domaine** (ex. `tradearena.com`) | Conseillé | ≈ 10 à 15 $/an |
 | Compte **GitHub** (déploiement automatique) | Conseillé | Gratuit |
 | **Node.js LTS** (nodejs.org) | Seulement pour la méthode « en ligne de commande » ou le travail en local | Gratuit |
 | Clé **Twelve Data** (or, indices, actions) | Facultatif | Gratuit (800 crédits/jour) |
@@ -103,10 +107,10 @@ Ce guide vous emmène **de zéro à un site en ligne**. Les étapes sont à suiv
 2. Vérifiez en haut que la branche est **main** et la base **neondb**.
 3. Ouvrez le fichier `db/schema.sql` du projet avec le Bloc-notes ou VS Code. Copiez **tout** son contenu et collez-le dans l'éditeur.
 4. Cliquez **Run**.
-5. Le résultat affiche la liste des 13 tables :
-   `announcements, battles, cashflows, comments, courses, logs, meta, otp_requests, otps, sessions, settings, trades, users`.
+5. Le résultat affiche la liste des 11 tables :
+   `announcements, battles, cashflows, comments, courses, logs, meta, sessions, settings, trades, users`.
 
-✅ Le script est **ré-exécutable** : le relancer ne supprime aucune donnée. Il complète seulement ce qui manque.
+✅ Le script est **ré-exécutable** : le relancer ne supprime aucune donnée utile. Il complète ce qui manque et supprime seulement les anciennes tables de codes e-mail (`otps`, `otp_requests`), devenues inutiles.
 
 ---
 
@@ -143,32 +147,56 @@ bucket_name = "tradearena-images"
 
 ---
 
-## 6. E-mails des codes de connexion
+## 6. Connexion Google (Cloudflare Access)
 
-La connexion se fait **sans mot de passe** : l'utilisateur reçoit un code à 6 chiffres par e-mail. Choisissez **un** des deux services ci-dessous.
+La connexion se fait **sans mot de passe et sans e-mail envoyé** : le visiteur clique sur **« Continuer avec Google »** et choisit son compte Gmail. Le travail est fait par **Cloudflare Access** (Zero Trust) :
 
-### Option A — Resend (conseillé, le plus simple)
-1. Créez un compte sur **https://resend.com**.
-2. **Domains → Add Domain** → saisissez votre domaine (ex. `tradearena.com`). Resend affiche des enregistrements DNS (MX, TXT SPF, TXT DKIM).
-3. Ajoutez ces enregistrements chez votre registraire, ou dans Cloudflare › votre domaine › **DNS**. Attendez que le statut passe à **Verified** (quelques minutes à quelques heures).
-4. **API Keys → Create API Key**. Permission : *Sending access*. Copiez la clé (`re_...`).
-5. Notez :
-   - `RESEND_API_KEY` = `re_...`
-   - `MAIL_FROM` = `TradeArena <connexion@tradearena.com>` (l'adresse doit appartenir au domaine vérifié)
+- seule l'adresse **`/api/auth/login`** est protégée par Access ; le reste du site reste public ;
+- Access affiche l'écran Google, puis transmet à l'API un **jeton signé** contenant l'adresse e-mail ;
+- `src/auth.js` vérifie la signature de ce jeton, crée le compte si besoin et ouvre la session (cookie HttpOnly, 30 jours).
 
-> ⚠️ Sans domaine vérifié, Resend n'envoie qu'à **l'adresse de votre propre compte Resend**. C'est pratique pour tester, mais vos traders ne recevront rien.
+### 6.1 Activer Zero Trust
+1. Dans le tableau de bord Cloudflare → **Zero Trust** (ou https://one.dash.cloudflare.com).
+2. Choisissez un **nom d'équipe** (ex. `tradearena`). Votre domaine d'équipe sera **`tradearena.cloudflareaccess.com`** → c'est la valeur de `ACCESS_TEAM_DOMAIN`.
+3. Choisissez le plan **Free** (moyen de paiement parfois demandé, sans débit).
 
-### Option B — Brevo (ex-Sendinblue, entreprise française)
-1. Créez un compte sur **https://www.brevo.com**.
-2. **Expéditeurs, domaines et IP dédiées** → ajoutez et **authentifiez votre domaine** (enregistrements DNS DKIM et DMARC). À défaut, vérifiez au moins une adresse d'expéditeur.
-3. **SMTP & API → Clés API → Générer une nouvelle clé**. Copiez-la (`xkeysib-...`).
-4. Si Brevo propose de **restreindre les adresses IP autorisées**, **désactivez** cette restriction. Les adresses IP de Cloudflare changent tout le temps.
-5. Notez :
-   - `BREVO_API_KEY` = `xkeysib-...`
-   - `MAIL_FROM` = `TradeArena <connexion@votredomaine.com>` (un expéditeur validé dans Brevo)
+### 6.2 Créer les identifiants Google (OAuth)
+1. Allez sur **https://console.cloud.google.com** → créez un projet `TradeArena`.
+2. **APIs & Services → OAuth consent screen** (« Écran de consentement ») : type **External**, nom de l'application, e-mail d'assistance. Puis **Publish app** (passez-la « En production »), sinon seuls les comptes de test pourront se connecter.
+3. **APIs & Services → Credentials → Create credentials → OAuth client ID** :
+   - Type : **Web application**
+   - **Authorized JavaScript origins** : `https://tradearena.cloudflareaccess.com`
+   - **Authorized redirect URIs** : `https://tradearena.cloudflareaccess.com/cdn-cgi/access/callback`
+   (remplacez `tradearena` par votre nom d'équipe)
+4. Copiez le **Client ID** et le **Client secret**.
 
-### Mode test (sans e-mail)
-La variable `OTP_DEV_MODE="true"` affiche le code **à l'écran** au lieu de l'envoyer. Utilisez-la uniquement pour vos premiers tests : **n'importe qui pourrait alors se connecter avec n'importe quelle adresse.** Supprimez-la avant d'ouvrir le site au public.
+### 6.3 Ajouter Google dans Cloudflare
+1. Zero Trust → **Settings → Authentication → Login methods → Add new → Google**.
+2. Collez le Client ID et le Client secret → **Save**, puis **Test** : une fenêtre Google doit s'ouvrir et réussir.
+
+### 6.4 Protéger l'adresse de connexion
+1. Zero Trust → **Access → Applications → Add an application → Self-hosted**.
+2. **Application name** : `TradeArena connexion`. **Session duration** : `24 hours`.
+3. **Public hostname** : domaine `tradearena.pages.dev` (ou votre domaine personnalisé, étape 11), **path** : `api/auth/login`.
+   Si vous avez les deux adresses, ajoutez-les toutes les deux (même chemin).
+4. **Login methods** : cochez **uniquement Google** et activez **Instant Auth** (l'écran Google s'ouvre directement).
+5. **Policy** : Action **Allow**, nom `Comptes Google`, règle **Include** :
+   - **Everyone** → tout compte Google peut se connecter (conseillé) ;
+   - ou **Emails ending in** `@gmail.com` → uniquement les adresses Gmail.
+6. **Save**. Ouvrez ensuite l'application → onglet **Overview** → copiez l'**Application Audience (AUD) Tag** → c'est la valeur de `ACCESS_AUD`.
+
+### 6.5 Renseigner les deux variables
+Dans `wrangler.toml` :
+```toml
+ACCESS_TEAM_DOMAIN = "tradearena.cloudflareaccess.com"
+ACCESS_AUD = "4714c1358e65fe4b408ad6d432a5f878f08194bdb4752441fd56faefa9b2b6f2"   # exemple
+```
+Ces valeurs ne sont pas secrètes (elles servent à **vérifier** les jetons, pas à en créer).
+
+> ⚠️ **Limite du plan gratuit Zero Trust : 50 utilisateurs.** Chaque personne qui se connecte via Access occupe une « place » (seat). Au-delà de 50, il faut le plan payant (par utilisateur et par mois), ou libérer des places dans Zero Trust → **Settings → Account → User seats** (retirer les comptes inactifs).
+
+### Mode test en local
+Sur votre PC (`wrangler pages dev`), mettez `AUTH_DEV_MODE="true"` dans `.dev.vars` : un petit formulaire remplace Google. Ce mode ne fonctionne **que sur `localhost`** ; il est ignoré en ligne.
 
 ---
 
@@ -247,10 +275,11 @@ Pour les mises à jour suivantes, relancez simplement `npx wrangler pages deploy
 Ouvrez `wrangler.toml` et **mettez votre adresse e-mail** :
 ```toml
 [vars]
-ADMIN_EMAILS = "vous@votredomaine.com"            # plusieurs : "a@x.com,b@y.com"
-MAIL_FROM = "TradeArena <connexion@votredomaine.com>"
+ADMIN_EMAILS = "vous@gmail.com"                   # plusieurs : "a@gmail.com,b@gmail.com"
+ACCESS_TEAM_DOMAIN = "tradearena.cloudflareaccess.com"
+ACCESS_AUD = "…AUD tag de l'étape 6.4…"
 ```
-- **ADMIN_EMAILS** : ces adresses deviennent **automatiquement administrateurs** dès leur connexion. Le contrôle est fait par le serveur.
+- **ADMIN_EMAILS** : ces adresses Google deviennent **automatiquement administrateurs** dès leur connexion. Le contrôle est fait par le serveur.
 - Quand `wrangler.toml` est présent, il fait foi pour ces variables. Modifiez-les **dans le fichier**, puis redéployez (`git push` ou `wrangler pages deploy`).
 
 ### 9.2 Secrets (dans le tableau de bord Cloudflare)
@@ -259,16 +288,15 @@ MAIL_FROM = "TradeArena <connexion@votredomaine.com>"
 | Nom | Valeur | Obligatoire |
 |---|---|---|
 | `DATABASE_URL` | chaîne Neon de l'étape 4 | ✅ |
-| `RESEND_API_KEY` **ou** `BREVO_API_KEY` | clé de l'étape 6 | ✅ (sauf mode test) |
 | `TWELVEDATA_API_KEY` | clé Twelve Data | facultatif |
 | `COINGECKO_API_KEY` | clé Demo CoinGecko | facultatif |
 | `FOREX_SOURCE` | `twelvedata` pour du Forex en temps réel | facultatif |
-| `OTP_DEV_MODE` | `true` **uniquement pour un premier test** | ❌ à retirer ensuite |
+
+Si vous aviez configuré l'ancien envoi de codes, **supprimez** les variables devenues inutiles : `RESEND_API_KEY`, `BREVO_API_KEY`, `MAIL_FROM`, `OTP_DEV_MODE`.
 
 En ligne de commande, l'équivalent est :
 ```bash
 npx wrangler pages secret put DATABASE_URL --project-name tradearena
-npx wrangler pages secret put RESEND_API_KEY --project-name tradearena
 ```
 
 > ⚠️ **Les variables ne s'appliquent qu'au déploiement suivant.** Après les avoir ajoutées : **Deployments → … → Retry deployment**, ou faites un nouveau `git push`.
@@ -279,17 +307,16 @@ npx wrangler pages secret put RESEND_API_KEY --project-name tradearena
 
 1. Ouvrez **`https://tradearena.pages.dev/api/health`**. Vous devez voir :
    ```json
-   { "ok": true, "database": "ok", "images": true, "mail": "resend", "mailFrom": true, "admins": 1, "twelveData": false, "coingeckoKey": false }
+   { "ok": true, "database": "ok", "images": true, "auth": "google (cloudflare access)", "admins": 1, "twelveData": false, "coingeckoKey": false }
    ```
    - `database` n'est pas `ok` → voir [Dépannage](#15-dépannage).
    - `images: false` → la liaison R2 est absente (étape 5 / `wrangler.toml`).
-   - `mail: "non configuré"` → étape 6 / 9.
-2. Ouvrez **`https://tradearena.pages.dev`** puis **Connexion**. Saisissez l'adresse mise dans `ADMIN_EMAILS` et le code reçu par e-mail. Vous arrivez dans l'espace **Administration**.
+   - `auth: "non configuré"` → étape 6.5 / 9.
+2. Ouvrez **`https://tradearena.pages.dev`** puis **Connexion** → **Continuer avec Google**, avec le compte mis dans `ADMIN_EMAILS`. Vous arrivez dans l'espace **Administration**.
 3. Si vous voulez des exemples, allez dans **Admin › Données › Données de démo** : cinq traders fictifs, leurs trades, des formations et des affrontements. Avant le lancement réel, faites **Tout vider** (les comptes admin sont conservés).
 4. Dans **Admin › Réglages**, réglez les inscriptions (ouvertes, avec validation…), le nom du site, etc.
 5. Dans **Admin › Bandeau**, choisissez les symboles et les annonces.
 6. Testez sur votre **téléphone** : le site s'adapte (menu ☰, fenêtres en plein écran, graphiques tactiles).
-7. Si vous aviez mis `OTP_DEV_MODE`, **supprimez-le** et redéployez.
 
 ### Saisie automatique (webhook)
 Chaque trader trouve dans **Mon espace › Import & API** sa clé personnelle et l'adresse :
@@ -309,7 +336,9 @@ L'adresse fonctionne avec un EA MetaTrader (`WebRequest`), un cBot cTrader, une 
 3. Si le domaine est déjà géré par Cloudflare, tout est automatique. Sinon, suivez les instructions (CNAME, ou transfert des serveurs DNS vers Cloudflare).
 4. Le certificat HTTPS est fourni automatiquement et gratuitement.
 
-Avantages : adresse professionnelle, envoi d'e-mails depuis votre domaine, et **cache des cours plus efficace** (le cache Cloudflare est limité sur les adresses `*.pages.dev`).
+⚠️ Ajoutez ce domaine dans l'application Access (étape 6.4, *Public hostname* avec le chemin `api/auth/login`), sinon la connexion Google ne fonctionnera pas sur cette adresse.
+
+Avantages : adresse professionnelle et **cache des cours plus efficace** (le cache Cloudflare est limité sur les adresses `*.pages.dev`).
 
 Acheter un domaine : **Cloudflare Registrar** (prix coûtant, ≈ 10 $/an pour un `.com`), OVH, Namecheap…
 
@@ -323,7 +352,7 @@ Acheter un domaine : **Cloudflare Registrar** (prix coûtant, ≈ 10 $/an pour u
    npm install
    copy .dev.vars.example .dev.vars      # Windows (macOS/Linux : cp)
    ```
-3. Remplissez `.dev.vars`. Conseil : utilisez la chaîne d'une **branche Neon `dev`**, et `OTP_DEV_MODE="true"` pour voir les codes à l'écran.
+3. Remplissez `.dev.vars`. Conseil : utilisez la chaîne d'une **branche Neon `dev`**, et `AUTH_DEV_MODE="true"` pour vous connecter sans Google (formulaire de test, localhost uniquement).
 4. Lancez :
    ```bash
    npx wrangler pages dev
@@ -344,8 +373,7 @@ Acheter un domaine : **Cloudflare Registrar** (prix coûtant, ≈ 10 $/an pour u
 | **Pages Functions** (l'API) | **100 000 requêtes/jour**, partagées avec Workers · 10 ms de CPU par requête | Workers Paid **5 $/mois** (10 millions de requêtes/mois incluses) |
 | **Cloudflare R2** (captures) | 10 Go stockés · 1 M écritures + 10 M lectures/mois · **sortie gratuite** | ≈ 0,015 $/Go/mois |
 | **Neon** (base) | Par projet : **100 heures de calcul (CU-h)/mois**, ≈ 0,5 Go de stockage, mise en veille après 5 min d'inactivité | Plan *Launch* à l'usage : ≈ 0,106 $/CU-h, ≈ 0,35 $/Go-mois |
-| **Resend** | **3 000 e-mails/mois, 100/jour**, 1 domaine | à partir de 20 $/mois |
-| **Brevo** | **300 e-mails/jour** | formules payantes |
+| **Cloudflare Zero Trust** (connexion Google) | **50 utilisateurs** | plan payant par utilisateur et par mois |
 | **Twelve Data** | 800 crédits/jour, 8/min | plans payants (indices, temps réel) |
 | **CoinGecko** | Demo : ~30 appels/min | — |
 | **BCE / Frankfurter** | gratuit, sans clé | — |
@@ -356,7 +384,7 @@ Acheter un domaine : **Cloudflare Registrar** (prix coûtant, ≈ 10 $/an pour u
   - Pour économiser : dans `public/configs.js`, passez `pollSeconds: 30` à `120`, ou à `0` pour désactiver l'actualisation automatique (les données se rechargent alors à chaque visite).
   - Si le site devient très fréquenté, le plan Launch de Neon coûte quelques dollars par mois.
 - **Captures** : environ 200 Ko par image compressée. 10 Go représentent environ **50 000 captures**.
-- **E-mails** : 1 e-mail par connexion. Les sessions durent 30 jours. 100 e-mails/jour (Resend gratuit) suffisent pour démarrer.
+- **Connexion** : aucun e-mail envoyé. Le point à surveiller est la limite de **50 utilisateurs** de Zero Trust gratuit : au-delà, prévoyez le plan payant ou libérez les places des comptes inactifs.
 
 **Total pour démarrer : 0 €/mois**, plus le nom de domaine (≈ 10 à 15 $/an).
 
@@ -370,7 +398,7 @@ Acheter un domaine : **Cloudflare Registrar** (prix coûtant, ≈ 10 $/an pour u
   - il ne peut ni se promouvoir administrateur, ni masquer ou démasquer un trade modéré ;
   - les formations, les annonces et les réglages sont réservés aux administrateurs.
 - 🍪 La session est un **cookie HttpOnly, Secure, SameSite=Lax**, illisible par JavaScript. Les écritures venant d'un autre site sont refusées (protection CSRF).
-- 🔢 Les codes de connexion sont stockés **hachés** (SHA-256). Ils expirent après 10 min, avec 5 essais maximum et 5 demandes par heure et par adresse.
+- 🔑 Aucun mot de passe n'est stocké : l'identité vient de Google via Cloudflare Access. Le serveur vérifie la **signature** du jeton Access (clés publiques de votre équipe), son **audience** (`ACCESS_AUD`), son émetteur et son expiration avant d'ouvrir une session.
 - 👁️ Les visiteurs ne reçoivent jamais l'e-mail ni la clé API des autres. Les trades privés ne sont envoyés qu'en **résumé chiffré** (date, symbole, résultat), sans notes ni captures, pour que les classements restent justes.
 - 🖼️ Les captures sont vérifiées (vrai fichier JPEG, PNG ou WebP, 5 Mo maximum) et rangées dans un dossier par utilisateur. Leur adresse est aléatoire, mais quiconque la connaît peut afficher l'image : ne publiez pas de captures contenant des informations sensibles (numéro de compte, solde…).
 - 💾 Faites régulièrement **Admin › Données › Télécharger la sauvegarde**. Neon propose aussi la restauration à un instant passé (*Restore*), dans la limite de la fenêtre de votre plan.
@@ -385,10 +413,13 @@ Acheter un domaine : **Cloudflare Registrar** (prix coûtant, ≈ 10 $/an pour u
 | « Configuration incomplète : la variable DATABASE_URL… » | Secret absent, ou ajouté sans redéployer | Étape 9, puis **Retry deployment** |
 | « Base de données non initialisée » | Tables absentes | Exécutez `db/schema.sql` dans Neon (étape 3) |
 | « Connexion à Neon impossible » | Chaîne mal copiée, mot de passe changé | Recopiez la chaîne (bouton *Connect*) |
-| « Aucun service d'e-mail configuré » | Ni `RESEND_API_KEY` ni `BREVO_API_KEY` | Étape 6 (ou `OTP_DEV_MODE=true` pour un test) |
-| « L'e-mail n'a pas pu être envoyé (resend 403) » | Domaine non vérifié, ou `MAIL_FROM` hors du domaine | Vérifiez le domaine dans Resend, corrigez `MAIL_FROM` |
-| « … (brevo 401) » | Clé invalide ou restriction d'IP | Nouvelle clé, désactivez la restriction d'IP |
-| Le code n'arrive pas | Courriers indésirables, quota du jour atteint | Vérifiez les spams et le tableau de bord Resend ou Brevo |
+| « Connexion Google non configurée » | `ACCESS_TEAM_DOMAIN` ou `ACCESS_AUD` vide | Étape 6.5, puis redéployez |
+| « … n'est pas protégé par Cloudflare Access » | Application Access absente, mauvais domaine ou mauvais chemin | Étape 6.4 : hostname exact du site + path `api/auth/login` |
+| « Jeton destiné à une autre application » | `ACCESS_AUD` ne correspond pas à l'application | Recopiez l'AUD tag (Access › Applications › Overview) |
+| « Clés Cloudflare Access introuvables » | `ACCESS_TEAM_DOMAIN` erroné | Mettez `votre-equipe.cloudflareaccess.com` |
+| Google affiche « Erreur 400 : redirect_uri_mismatch » | URI de redirection mal saisie | Étape 6.2 : `https://<équipe>.cloudflareaccess.com/cdn-cgi/access/callback` |
+| Google refuse les comptes extérieurs | Écran de consentement resté en mode « Test » | Google Cloud › OAuth consent screen › **Publish app** |
+| Cloudflare affiche « That account does not have access » | La policy Access exclut cette adresse | Étape 6.4 : Include **Everyone** (ou le bon domaine) |
 | Je ne suis pas admin | E-mail absent de `ADMIN_EMAILS` | Corrigez `wrangler.toml`, redéployez, reconnectez-vous |
 | « Stockage des captures non configuré » | Bucket R2 absent ou nom différent | Bucket `tradearena-images` + `wrangler.toml` (étape 5) |
 | Le bandeau affiche « — » | Symbole non pris en charge, indice payant, quota atteint | Survolez le symbole pour voir la source. Ouvrez `/api/quotes?symbols=BTC/USD,EUR/USD` pour voir les erreurs |

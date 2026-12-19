@@ -179,23 +179,12 @@ create table if not exists logs (
 create index if not exists logs_created on logs (created_at desc);
 
 -- ---------------------------------------------------------------------
--- Connexion sans mot de passe
+-- Connexion sans mot de passe : Google via Cloudflare Access
 -- ---------------------------------------------------------------------
--- Codes à usage unique (stockés HACHÉS, jamais en clair)
-create table if not exists otps (
-  email      text primary key,
-  code_hash  text not null,
-  exp        bigint not null,
-  tries      int not null default 0,
-  created_at bigint not null
-);
--- Historique des demandes de code (limitation anti-abus)
-create table if not exists otp_requests (
-  id    bigserial primary key,
-  email text not null,
-  at    bigint not null
-);
-create index if not exists otp_requests_email_at on otp_requests (email, at);
+-- Les anciens codes par e-mail (Resend/Brevo) ne sont plus utilisés :
+-- leurs tables sont supprimées si elles existent encore.
+drop table if exists otps;
+drop table if exists otp_requests;
 
 -- Sessions (cookie HttpOnly ; seul le hachage du jeton est stocké)
 create table if not exists sessions (
@@ -231,5 +220,5 @@ create trigger trg_tradearena_user_deleted
 select table_name from information_schema.tables
 where table_schema = 'public'
   and table_name in ('meta','settings','users','trades','cashflows','courses','battles',
-                     'announcements','comments','logs','otps','otp_requests','sessions')
+                     'announcements','comments','logs','sessions')
 order by table_name;
