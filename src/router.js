@@ -9,7 +9,8 @@
    GET    /api/bootstrap          public       toutes les données visibles
    GET    /api/version            public       compteur de changements
    GET    /api/quotes?symbols=    public       cours réels (bandeau)
-   GET    /api/auth/login         Access       Google (Cloudflare Access) → session
+   POST   /api/auth/request       public       envoi du code par e-mail
+   POST   /api/auth/verify        public       vérification → session
    POST   /api/auth/logout        connecté     déconnexion
    POST   /api/data/:coll         connecté     ajout(s)
    PATCH  /api/data/:coll/:id     connecté     modification
@@ -26,7 +27,7 @@
    ===================================================================== */
 import { HttpError, json, readJson } from './util.js';
 import { getSql, getVersion } from './db.js';
-import { getSession, login, logout, authStatus, clearCookieHeader } from './auth.js';
+import { getSession, requestCode, verifyCode, verifyGoogle, logout, mailProvider, clearCookieHeader } from './auth.js';
 import { insertData, updateData, deleteData, saveSettings, toggleLike, clearAll, deleteUser } from './rules.js';
 import { bootstrap } from './bootstrap.js';
 import { getQuotes } from './quotes.js';
@@ -76,7 +77,8 @@ export async function handle({ request, env }) {
       let db = 'ok';
       try { await getVersion(sql); } catch (e) { db = /does not exist/.test(e.message) ? 'tables absentes : exécutez db/schema.sql' : 'erreur : ' + e.message; }
       return json({
-        ok: db === 'ok', database: db, images: !!env.IMAGES, auth: authStatus(env), admins: String(env.ADMIN_EMAILS || '').split(',').filter(Boolean).length,
+        ok: db === 'ok', database: db, images: !!env.IMAGES, mail: mailProvider(env) || (String(env.OTP_DEV_MODE) === 'true' ? 'mode test (code affiché)' : 'non configuré'),
+        mailFrom: !!env.MAIL_FROM, admins: String(env.ADMIN_EMAILS || '').split(',').filter(Boolean).length,
         twelveData: !!env.TWELVEDATA_API_KEY, coingeckoKey: !!env.COINGECKO_API_KEY,
       });
     }
@@ -87,9 +89,12 @@ export async function handle({ request, env }) {
     }
 
     /* ---------- Connexion ---------- */
-    if (parts[0] === 'auth') {
-      if (parts[1] === 'login' && method === 'GET') return await login(request, env, sql);
-      if (parts[1] === 'logout' && method === 'POST') return await logout(request, env, sql);
+    if (parts[0] === 'auth' && method === 'POST') {
+      const body = parts[1] === 'logout' ? {} : await readJson(request);
+      if (parts[1] === 'request') return json(await requestCode(request, env, sql, body));
+      if (parts[1] === 'verify') return await verifyCode(request, env, sql, body);
+      if (parts[1] === 'google') return await verifyGoogle(request, env, sql, body);
+      if (parts[1] === 'logout') return await logout(request, env, sql);
     }
 
     const me = await getSession(request, env, sql);

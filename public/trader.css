@@ -169,3 +169,30 @@ textarea.code-input { height: auto; padding: 12px; line-height: 1.5; }
   .steps li { grid-template-columns: 34px 1fr; }
   .steps li .btn { grid-column: 2; grid-row: auto; justify-self: start; margin-top: 6px; }
 }
+
+/* =====================================================================
+   8. TERMINAL D'ANALYSE
+   ===================================================================== */
+.terminal-wrap { display: grid; grid-template-columns: 300px 1fr; gap: 0; height: calc(100vh - 110px); min-height: 500px; }
+.terminal-sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 16px 14px; overflow-y: auto; }
+.terminal-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.terminal-title { font-size: 16px; font-weight: 700; color: var(--text); letter-spacing: .02em; }
+.terminal-section { margin-bottom: 18px; }
+.terminal-section h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 10px; }
+.terminal-prices { flex: 1; }
+.terminal-price-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
+.terminal-price-row span:first-child { color: var(--muted); }
+.terminal-price-val { font-family: Consolas, monospace; font-weight: 700; color: var(--text); }
+.terminal-actions { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--border); }
+.terminal-actions p { font-size: 11px; margin-top: 6px; }
+
+.terminal-main { display: flex; flex-direction: column; min-width: 0; }
+.terminal-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; flex: 1; overflow: hidden; }
+.terminal-chart { background: #0b0f17; border-radius: var(--radius); border: 1px solid var(--border); position: relative; min-height: 0; }
+.terminal-chart.hidden { display: none; }
+
+@media (max-width: 900px) {
+  .terminal-wrap { grid-template-columns: 1fr; height: auto; }
+  .terminal-sidebar { border-right: none; border-bottom: 1px solid var(--border); padding-bottom: 20px; }
+  .terminal-charts { grid-template-columns: 1fr; }
+}

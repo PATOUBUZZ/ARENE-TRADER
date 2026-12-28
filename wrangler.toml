@@ -5,7 +5,7 @@
 # • functions/             : API (détectée automatiquement)
 # • [[r2_buckets]]         : stockage des captures d'écran
 #
-# ⚠️ Les SECRETS (DATABASE_URL…) ne vont JAMAIS ici :
+# ⚠️ Les SECRETS (DATABASE_URL, RESEND_API_KEY…) ne vont JAMAIS ici :
 #    en ligne  → Cloudflare › Pages › projet › Settings › Variables and Secrets
 #    en local  → fichier .dev.vars (copie de .dev.vars.example)
 # =====================================================================
@@ -21,9 +21,5 @@ bucket_name = "tradearena-images"
 # Variables non secrètes (modifiables aussi dans le tableau de bord).
 # Remplacez par VOTRE adresse e-mail d'administrateur.
 [vars]
-ADMIN_EMAILS = "patoubuzz2000@gmail.com,paternelandogbemico@gmail.com"
-# Connexion Google via Cloudflare Access (Zero Trust) — voir le guide, étape 6.
-# Domaine d'équipe : Zero Trust › Settings › Custom Pages (ex. « monequipe.cloudflareaccess.com »)
-ACCESS_TEAM_DOMAIN = "votre-equipe.cloudflareaccess.com"
-# Audience : Zero Trust › Access › Applications › (votre app) › Overview › « Application Audience (AUD) Tag »
-ACCESS_AUD = ""
+ADMIN_EMAILS = "admin@votre-domaine.com"
+MAIL_FROM = "TradeArena <connexion@votre-domaine.com>"

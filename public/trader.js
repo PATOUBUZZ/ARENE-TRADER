@@ -886,6 +886,7 @@ App.register({ path: '/trade/:id', title: 'Modifier le trade', render: viewTrade
 App.register({ path: '/journal', title: 'Mon journal', render: viewJournal, nav: 'Mon journal', icon: '📓', activeFor: /^\/trade\// });
 App.register({ path: '/capital', title: 'Suivi du capital', render: viewCapital, nav: 'Capital', icon: '💰' });
 App.register({ path: '/defis', title: 'Mes affrontements', render: viewBattles, nav: 'Affrontements', icon: '⚔️', group: 'Communauté' });
+App.register({ path: '/terminal', title: 'Terminal d\'analyse', render: Terminal.render, nav: 'Terminal', icon: '🖥️', group: 'Outils', live: false });
 App.register({ path: '/profil', title: 'Profil public', render: () => {}, nav: 'Mon profil public', icon: '🌐', group: 'Communauté', href: () => 'index.html#/trader/' + (App.me()?.id || '') });
 App.register({ path: '/import', title: 'Import, export & automatisation', render: viewImport, nav: 'Import & API', icon: '🔄', group: 'Outils', live: false });
 App.register({ path: '/reglages', title: 'Réglages', render: viewSettings, nav: 'Réglages', icon: '⚙️', group: 'Outils', live: false });
