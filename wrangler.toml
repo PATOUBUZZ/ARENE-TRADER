@@ -22,4 +22,4 @@ bucket_name = "tradearena-images"
 # Remplacez par VOTRE adresse e-mail d'administrateur.
 [vars]
 ADMIN_EMAILS = "patoubuzz2000@gmail.com"
-MAIL_FROM = "TradeArena <connexion@votre-domaine.com>"
+MAIL_FROM = "TradeArena <connexion patoubuzz2000@gmail.com>"

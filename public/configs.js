@@ -70,7 +70,7 @@ const CONFIG = {
 
   // Google Sign-In (OAuth 2.0 — Google Cloud Console, gratuit)
   // Remplacez par votre Client ID : https://console.cloud.google.com → APIs & Services → Identifiants
-  googleClientId: 'VOTRE_GOOGLE_CLIENT_ID.apps.googleusercontent.com',
+  googleClientId: '67641581687-cg2ecfuchvhugckt4i309bsg1sghgfc9.apps.googleusercontent.com',
 
   // Captures d'écran (compressées avant stockage)
   maxImageSize: 1600,          // px (côté le plus long)
