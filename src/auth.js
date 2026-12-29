@@ -195,6 +195,13 @@ export async function verifyGoogle(request, env, sql, body) {
   if (!res.ok) throw new HttpError(401, 'Jeton Google invalide');
   const payload = await res.json();
 
+  // Sécurité : le jeton doit avoir été émis par Google POUR CE SITE
+  const clientId = String(env.GOOGLE_CLIENT_ID || '').trim().replace(/^["']|["']$/g, '');
+  if (!clientId) throw new HttpError(500, 'Configuration incomplète : GOOGLE_CLIENT_ID est absent.');
+  if (payload.aud !== clientId) throw new HttpError(401, 'Jeton Google destiné à une autre application');
+  if (!['accounts.google.com', 'https://accounts.google.com'].includes(payload.iss)) throw new HttpError(401, 'Émetteur du jeton invalide');
+  if (String(payload.email_verified) !== 'true') throw new HttpError(401, 'E-mail Google non vérifié');
+
   const email = normEmail(payload.email);
   if (!email) throw new HttpError(401, 'E-mail non fourni par Google');
   const name = payload.name || email.split('@')[0].replace(/[._-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase()).slice(0, 60);
@@ -206,6 +213,7 @@ export async function verifyGoogle(request, env, sql, body) {
 
   let [row] = await sql.query('select * from users where email = $1', [email]);
   let isNew = false;
+  if (st.maintenance && !adminByEnv && row?.role !== 'admin') throw new HttpError(503, st.maintenanceMessage);
 
   if (!row) {
     // Création du compte depuis Google

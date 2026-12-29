@@ -514,9 +514,17 @@ const Site = (() => {
 
       /* ---------- Google Sign-In ---------- */
       if (Backend.remote && CONFIG.googleClientId && !CONFIG.googleClientId.includes('VOTRE_GOOGLE_CLIENT_ID')) {
-        google.accounts.id.initialize({
+        const initGoogle = (essais = 0) => {
+          const zone = document.getElementById('google-btn');
+          if (!zone) return;                          // l'utilisateur a quitté la page
+          if (!window.google?.accounts?.id) {         // script Google pas encore chargé
+            if (essais < 50) setTimeout(() => initGoogle(essais + 1), 100);
+            else zone.textContent = 'Bouton Google indisponible : rechargez la page.';
+            return;
+          }
+          google.accounts.id.initialize({
           client_id: CONFIG.googleClientId,
-          callback: async (credential) => {
+          callback: async ({ credential }) => {
             try {
               const r = await Backend.api('auth/google', { method: 'POST', body: { credential } });
               await Store.reload();
@@ -525,13 +533,15 @@ const Site = (() => {
             } catch (err) { UI.toast('Connexion Google échouée : ' + err.message, 'err', 6000); }
           },
         });
-        google.accounts.id.renderButton(document.getElementById('google-btn'), {
+        google.accounts.id.renderButton(zone, {
           theme: 'outline',
           size: 'large',
-          width: '100%',
+          width: Math.min(zone.parentElement.clientWidth || 320, 400),
           logo_alignment: 'center',
           text: 'signin_with',
         });
+        };
+        initGoogle();
       }
       $('#login-form').onsubmit = async e => {
         e.preventDefault();

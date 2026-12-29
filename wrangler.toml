@@ -22,4 +22,5 @@ bucket_name = "tradearena-images"
 # Remplacez par VOTRE adresse e-mail d'administrateur.
 [vars]
 ADMIN_EMAILS = "patoubuzz2000@gmail.com"
-MAIL_FROM = "TradeArena <connexion patoubuzz2000@gmail.com>"
+MAIL_FROM = "TradeArena <patoubuzz2000@gmail.com>"
+GOOGLE_CLIENT_ID = "67641581687-cg2ecfuchvhugckt4i309bsg1sghgfc9.apps.googleusercontent.com"
