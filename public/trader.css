@@ -196,3 +196,7 @@ textarea.code-input { height: auto; padding: 12px; line-height: 1.5; }
   .terminal-sidebar { border-right: none; border-bottom: 1px solid var(--border); padding-bottom: 20px; }
   .terminal-charts { grid-template-columns: 1fr; }
 }
+
+/* Terminal : un seul graphique = toute la largeur ; hauteur garantie */
+.terminal-chart { min-height: 360px; }
+.terminal-chart:first-child:has(+ .hidden) { grid-column: 1 / -1; }

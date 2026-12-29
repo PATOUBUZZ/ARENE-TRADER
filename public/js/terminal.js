@@ -12,7 +12,7 @@
 
    Fonctionnalités :
      1. Graphique(s) en chandeliers (1 ou 2 côte à côte)
-     2. Sélecteur de paires (Forex / Or / indices synthétiques Deriv)
+     2. Sélecteur de paires (Forex, métaux, crypto, indices boursiers)
      3. Indicateurs : EMA, VWAP, zones horaires exclues (22:00–04:00, 13:00–14:00)
      4. Flux WebSocket (Deriv API publique — ticks + historique bougies 1 min)
      5. Bouton "Enregistrer le setup dans le journal" → POST /api/data/trades
@@ -25,30 +25,27 @@ const Terminal = (() => {
   /* ---------- État ---------- */
   let charts = [];          // { chart, series, ema, vwap, symbol, containerId }
   let ws = null;            // WebSocket Deriv
+  let retry = null;         // minuterie de reconnexion
+  let generation = 0;       // ignore un chargement devenu obsolète
+  let currentView = null;
   let isDual = false;       // mode 2 graphiques
   let currentSymbol = 'frxXAUUSD';
   let candleBuffers = new Map(); // symbol → [] de bougies {time,open,high,low,close,volume}
 
   /* ---------- Configuration ---------- */
-  const SYMBOLS = {
-    // Forex & Or (symboles Deriv)
-    'XAUUSD (Or)': 'frxXAUUSD',
-    'EURUSD': 'frxEURUSD',
-    'GBPUSD': 'frxGBPUSD',
-    'USDJPY': 'frxUSDJPY',
-    'GBPJPY': 'frxGBPJPY',
-    // Indices synthétiques Deriv
-    'HZ10V (Deriv 10)': '1HZ10V',
-    'HZ25V (Deriv 25)': '1HZ25V',
-    'HZ50V (Deriv 50)': '1HZ50V',
-    'HZ75V (Deriv 75)': '1HZ75V',
-    'HZ100V (Deriv 100)': '1HZ100V',
-    'BOOM 1000': '1BOOM1000',
-    'CRASH 1000': '1CRASH1000',
+  const GROUPS = {
+    'Forex — majeures': { 'EUR/USD': 'frxEURUSD', 'GBP/USD': 'frxGBPUSD', 'USD/JPY': 'frxUSDJPY', 'USD/CHF': 'frxUSDCHF', 'USD/CAD': 'frxUSDCAD', 'AUD/USD': 'frxAUDUSD', 'NZD/USD': 'frxNZDUSD' },
+    'Forex — croisées': { 'EUR/GBP': 'frxEURGBP', 'EUR/JPY': 'frxEURJPY', 'EUR/CHF': 'frxEURCHF', 'EUR/AUD': 'frxEURAUD', 'EUR/CAD': 'frxEURCAD', 'EUR/NZD': 'frxEURNZD', 'GBP/JPY': 'frxGBPJPY', 'GBP/CHF': 'frxGBPCHF', 'GBP/AUD': 'frxGBPAUD', 'GBP/CAD': 'frxGBPCAD', 'GBP/NZD': 'frxGBPNZD', 'AUD/JPY': 'frxAUDJPY', 'AUD/CAD': 'frxAUDCAD', 'AUD/CHF': 'frxAUDCHF', 'AUD/NZD': 'frxAUDNZD', 'NZD/JPY': 'frxNZDJPY' },
+    'Forex — autres': { 'USD/MXN': 'frxUSDMXN', 'USD/NOK': 'frxUSDNOK', 'USD/PLN': 'frxUSDPLN', 'USD/SEK': 'frxUSDSEK' },
+    'Métaux': { 'Or (XAU/USD)': 'frxXAUUSD', 'Argent (XAG/USD)': 'frxXAGUSD', 'Platine (XPT/USD)': 'frxXPTUSD', 'Palladium (XPD/USD)': 'frxXPDUSD' },
+    'Crypto': { 'BTC/USD': 'cryBTCUSD', 'ETH/USD': 'cryETHUSD' },
+    'Indices': { 'DAX 40': 'OTC_GDAXI', 'US 30': 'OTC_DJI', 'US 500': 'OTC_SPC', 'US Tech 100': 'OTC_NDX', 'UK 100': 'OTC_FTSE', 'France 40': 'OTC_FCHI', 'Japon 225': 'OTC_N225' },
   };
+  const SYMBOLS = Object.assign({}, ...Object.values(GROUPS));
+  const nameOf = code => Object.keys(SYMBOLS).find(n => SYMBOLS[n] === code) || code;
+  const marketOf = code => Object.keys(GROUPS).find(g => Object.values(GROUPS[g]).includes(code)).split(' — ')[0].replace('Métaux', 'Matières premières');
 
-  const DERIV_WS = 'wss://ws.derivws.com/websockets/v3';
-  const DERIV_APP_ID = 68873;
+  const DERIV_WS = 'wss://api.derivws.com/trading/v1/options/ws/public';
 
   const settings = { ema: true, vwap: true, zones: true, emaPeriod: 20 };
 
@@ -142,80 +139,72 @@ const Terminal = (() => {
     }
   }
 
-  /* ---------- WebSocket Deriv ---------- */
+  /* ---------- WebSocket Deriv (API publique, sans authentification) ---------- */
 
+  function closeWS() {
+    clearTimeout(retry);
+    if (!ws) return;
+    ws.onopen = ws.onmessage = ws.onclose = null;   // pas de reconnexion fantôme
+    ws.close();
+    ws = null;
+  }
+
+  /** (Re)ouvre le flux pour les symboles affichés */
   function connectWS() {
+    closeWS();
     ws = new WebSocket(DERIV_WS);
-    ws.onopen = () => {
-      console.log('[Terminal] WebSocket Deriv ouvert');
-      charts.forEach(ch => subscribe(ch.symbol));
+    ws.onopen = () => new Set(charts.map(c => c.symbol)).forEach(subscribe);
+    ws.onmessage = e => {
+      try { onMessage(JSON.parse(e.data)); }
+      catch (err) { console.error('[Terminal] Message Deriv', err); }
     };
-    ws.onmessage = (e) => {
-      try {
-        const m = JSON.parse(e.data);
-        if (m.msg_type === 'tick') onTick(m);
-        else if (m.msg_type === 'candles') onCandles(m);
-        else if (m.error) console.error('[Terminal] Erreur Deriv :', m.error);
-      } catch (err) { console.error('[Terminal] Parse WS', err); }
-    };
-    ws.onclose = () => {
-      console.log('[Terminal] WebSocket fermé, reconnexion dans 5 s');
-      setTimeout(connectWS, 5000);
-    };
-    ws.onerror = (err) => console.error('[Terminal] WS error', err);
+    ws.onclose = () => { retry = setTimeout(connectWS, 5000); };
   }
 
+  /** Historique des 300 dernières bougies M1, puis mises à jour en direct */
   function subscribe(symbol) {
-    if (!ws || ws.readyState !== WebSocket.OPEN) return;
-    // Flux temps réel (ticks)
-    ws.send(JSON.stringify({ ticks: symbol, subscribe: 1 }));
-    // Historique des 300 dernières bougies 1 minute
-    const end = Math.floor(Date.now() / 1000);
     ws.send(JSON.stringify({
-      ticks_history: symbol, adjust_start_time: 1, count: 300,
-      end, start: end - 300 * 60, interval: 60,
+      ticks_history: symbol, style: 'candles', granularity: 60,
+      count: 300, end: 'latest', subscribe: 1,
     }));
   }
 
-  function onTick(m) {
-    const t = m.tick; if (!t) return;
-    const sym = t.symbol, price = t.quote, time = Math.floor(t.epoch);
-    let buf = candleBuffers.get(sym) || [];
-    const last = buf[buf.length - 1];
-    const min = Math.floor(time / 60) * 60;
+  const toCandle = (c, time) => ({
+    time: Number(time), open: Number(c.open), high: Number(c.high),
+    low: Number(c.low), close: Number(c.close),
+  });
 
-    if (last && last.time === min) {
-      last.close = price; last.high = Math.max(last.high, price); last.low = Math.min(last.low, price);
-    } else {
-      if (last) buf.push({ time: last.time + 60, open: last.close, high: last.close, low: last.close, close: last.close, volume: 0 });
-      buf.push({ time: min, open: price, high: price, low: price, close: price, volume: 0 });
+  function onMessage(m) {
+    const symbol = m.echo_req?.ticks_history;
+    if (m.error) {
+      console.error('[Terminal] Erreur Deriv :', m.error);
+      UI.toast(`${symbol || 'Deriv'} : ${m.error.message}`, 'err', 6000);
+      return;
     }
-    if (buf.length > 300) buf = buf.slice(-300);
-    candleBuffers.set(sym, buf);
+    if (!symbol) return;
+    let buf = candleBuffers.get(symbol) || [];
+    if (m.msg_type === 'candles') {
+      buf = m.candles.map(c => toCandle(c, c.epoch));
+    } else if (m.msg_type === 'ohlc') {
+      const c = toCandle(m.ohlc, m.ohlc.open_time);
+      const last = buf[buf.length - 1];
+      if (last && last.time === c.time) buf[buf.length - 1] = c;
+      else if (!last || c.time > last.time) buf.push(c);
+      buf = buf.slice(-300);
+    } else return;
 
-    charts.forEach(ch => { if (ch.symbol === sym) updateChart(ch, buf); });
-
-    const el = document.getElementById(`tp-${sym}`);
-    if (el) el.textContent = price.toFixed(2);
+    candleBuffers.set(symbol, buf);
+    charts.forEach(ch => { if (ch.symbol === symbol) updateChart(ch, buf); });
+    const el = document.getElementById(`tp-${symbol}`);
+    const price = buf[buf.length - 1]?.close;
+    if (el && price !== undefined) el.textContent = String(price);
   }
 
-  function onCandles(m) {
-    if (!m.candles) return;
-    // Deriv ne renvoie pas le symbole dans candles_history : on applique au premier graphique sans buffer
-    const candles = m.candles.map(c => ({
-      time: c.epoch, open: c.open, high: c.high, low: c.low, close: c.close, volume: c.volume || 0,
-    }));
-    for (const ch of charts) {
-      if (!candleBuffers.get(ch.symbol)) {
-        candleBuffers.set(ch.symbol, candles);
-        updateChart(ch, candles);
-        break;
-      }
-    }
-  }
   /* ---------- Rendu de la vue ---------- */
 
   function render(view) {
+    currentView = view;
+    const gen = ++generation;
     const me = App.me();
     const dualCls = isDual ? '' : 'hidden';
 
@@ -229,9 +218,9 @@ const Terminal = (() => {
           <div class="terminal-section">
             <label class="field"><span>Marché</span>
               <select id="terminal-pair" class="input">
-                ${Object.entries(SYMBOLS).map(([n, s]) =>
+                ${Object.entries(GROUPS).map(([g, list]) => `<optgroup label="${esc(g)}">${Object.entries(list).map(([n, s]) =>
                   `<option value="${s}" ${s === currentSymbol ? 'selected' : ''}>${esc(n)}</option>`
-                ).join('')}
+                ).join('')}</optgroup>`).join('')}
               </select>
             </label>
             <div class="row">
@@ -252,11 +241,7 @@ const Terminal = (() => {
 
           <div class="terminal-section terminal-prices">
             <h4>Prix en direct</h4>
-            <div id="terminal-prices-list">
-              ${Object.entries(SYMBOLS).map(([n, s]) =>
-                `<div class="terminal-price-row"><span>${esc(n)}</span><span id="tp-${s}" class="terminal-price-val">--</span></div>`
-              ).join('')}
-            </div>
+            <div class="terminal-price-row"><span id="tp-name">${esc(nameOf(currentSymbol))}</span><span id="tp-${currentSymbol}" class="terminal-price-val">--</span></div>
           </div>
 
           <div class="terminal-actions">
@@ -279,18 +264,19 @@ const Terminal = (() => {
     /* ---------- Événements ---------- */
     $('#terminal-pair', view).onchange = (e) => {
       currentSymbol = e.target.value;
-      initChart(1, currentSymbol);
-      if (isDual) initChart(2, currentSymbol);
+      closeCharts();
+      render(currentView);
     };
     $('#terminal-dual', view).onclick = () => {
       isDual = !isDual;
-      render();
+      closeCharts();
+      render(currentView);
     };
     $('#t-ema', view).onchange = (e) => {
       settings.ema = e.target.checked;
-      charts.forEach(ch => { if (!settings.ema && ch.ema) { ch.chart.removeSeries(ch.ema); ch.ema = null; } });
+      redraw();
     };
-    $('#t-vwap', view).onchange = (e) => { settings.vwap = e.target.checked; };
+    $('#t-vwap', view).onchange = (e) => { settings.vwap = e.target.checked; redraw(); };
     $('#t-zones', view).onchange = (e) => { settings.zones = e.target.checked; };
 
     $('#terminal-save', view).onclick = async () => {
@@ -303,8 +289,8 @@ const Terminal = (() => {
         await Store.insert('trades', {
           userId: me.id,
           date: Date.now(),
-          symbol: currentSymbol.replace(/^frx/, ''),
-          market: currentSymbol.startsWith('frx') ? 'Forex' : 'Synthétique',
+          symbol: nameOf(currentSymbol),
+          market: marketOf(currentSymbol),
           direction: 'long',
           entry: price,
           exit: price,
@@ -332,6 +318,8 @@ const Terminal = (() => {
     (async () => {
       try {
         await loadChartsLib();
+        if (gen !== generation) return;          // page quittée entre-temps
+        lc = window.LightweightCharts;
         initChart(1, currentSymbol);
         if (isDual) initChart(2, currentSymbol);
         connectWS();
@@ -342,9 +330,8 @@ const Terminal = (() => {
 
     /* ---------- Nettoyage en quittant la page ---------- */
     return () => {
-      if (ws) { ws.close(); ws = null; }
-      charts.forEach(c => { try { c.chart.remove(); } catch {} });
-      charts = [];
+      generation++;
+      closeCharts();
     };
   }
 
@@ -355,11 +342,19 @@ const Terminal = (() => {
       existing.chart.remove();
       charts = charts.filter(c => c.containerId !== cid);
     }
-    createChartEl(cid, symbol);
-    const obj = charts.find(c => c.containerId === cid);
+    const obj = createChartEl(cid, symbol);
     const buf = candleBuffers.get(symbol);
-    if (buf) updateChart(obj, buf);
-    else subscribe(symbol);
+    if (obj && buf) updateChart(obj, buf);
+  }
+
+  function redraw() {
+    charts.map(c => Number(c.containerId.slice(-1))).forEach(i => initChart(i, currentSymbol));
+  }
+
+  function closeCharts() {
+    closeWS();
+    charts.forEach(c => { try { c.chart.remove(); } catch {} });
+    charts = [];
   }
 
   return { render };
