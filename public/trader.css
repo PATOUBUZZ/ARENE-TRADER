@@ -170,33 +170,50 @@ textarea.code-input { height: auto; padding: 12px; line-height: 1.5; }
   .steps li .btn { grid-column: 2; grid-row: auto; justify-self: start; margin-top: 6px; }
 }
 
-/* =====================================================================
-   8. TERMINAL D'ANALYSE
-   ===================================================================== */
-.terminal-wrap { display: grid; grid-template-columns: 300px 1fr; gap: 0; height: calc(100vh - 110px); min-height: 500px; }
-.terminal-sidebar { background: var(--panel); border-right: 1px solid var(--border); display: flex; flex-direction: column; padding: 16px 14px; overflow-y: auto; }
-.terminal-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 20px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
-.terminal-title { font-size: 16px; font-weight: 700; color: var(--text); letter-spacing: .02em; }
-.terminal-section { margin-bottom: 18px; }
-.terminal-section h4 { font-size: 12px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin-bottom: 10px; }
-.terminal-prices { flex: 1; }
-.terminal-price-row { display: flex; justify-content: space-between; padding: 6px 0; border-bottom: 1px solid var(--border); font-size: 13px; }
-.terminal-price-row span:first-child { color: var(--muted); }
-.terminal-price-val { font-family: Consolas, monospace; font-weight: 700; color: var(--text); }
-.terminal-actions { margin-top: auto; padding-top: 16px; border-top: 1px solid var(--border); }
-.terminal-actions p { font-size: 11px; margin-top: 6px; }
-
-.terminal-main { display: flex; flex-direction: column; min-width: 0; }
-.terminal-charts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; flex: 1; overflow: hidden; }
-.terminal-chart { background: #0b0f17; border-radius: var(--radius); border: 1px solid var(--border); position: relative; min-height: 0; }
-.terminal-chart.hidden { display: none; }
-
+/* ===== Terminal d'analyse ===== */
+.tm { display: grid; grid-template: "bar bar" auto "grid watch" minmax(0, 1fr) / minmax(0, 1fr) 280px; gap: 8px; height: calc(100dvh - 120px); min-height: 480px; }
+.tm.nolist { grid-template-columns: minmax(0, 1fr) 0; column-gap: 0; }
+.tm.nolist .tm-watch { display: none; }
+.tm.full { position: fixed; inset: 0; z-index: 80; height: 100dvh; min-height: 0; background: var(--bg, #0b0f17); padding: max(8px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(8px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left)); }
+body.tm-lock { overflow: hidden; }
+body.tm-lock .view { animation: none !important; transform: none !important; }
+.tm-bar { grid-area: bar; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.tm-space { flex: 1; }
+.tm-btn { flex: none; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px; background: var(--panel); color: var(--text); font: inherit; font-size: 13px; cursor: pointer; }
+.tm-btn[aria-pressed="true"] { border-color: #4c8dff; color: #4c8dff; }
+.tm-btn.primary { background: #4c8dff; border-color: #4c8dff; color: #fff; }
+.tm-grid { grid-area: grid; display: grid; gap: 8px; min-width: 0; min-height: 0; grid-template: minmax(0, 1fr) / minmax(0, 1fr); }
+.tm.dual .tm-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tm-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; background: var(--panel); position: relative; }
+.tm-pane.active { border-color: #4c8dff; }
+.tm-pane header { display: flex; gap: 6px; align-items: center; padding: 6px; }
+.tm-pane header .input { width: auto; min-width: 0; padding: 4px 8px; font-size: 13px; }
+.tm-last { margin-left: auto; font-variant-numeric: tabular-nums; }
+.tm-canvas { flex: 1; min-height: 0; }
+.tm-status { position: absolute; left: 10px; bottom: 34px; z-index: 3; font-size: 12px; color: var(--muted); margin: 0; pointer-events: none; }
+.tm-watch { grid-area: watch; display: flex; flex-direction: column; min-height: 0; border: 1px solid var(--border); border-radius: 8px; background: var(--panel); }
+.tm-add { margin: 6px; width: calc(100% - 12px); }
+.tm-head, .tm-pick { display: grid; grid-template-columns: minmax(0, 1fr) 86px 66px; gap: 6px; text-align: right; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.tm-head { padding: 4px 30px 4px 10px; color: var(--muted); border-bottom: 1px solid var(--border); }
+.tm-head span:first-child, .tm-pick span:first-child { text-align: left; }
+.tm-rows { list-style: none; margin: 0; padding: 0; overflow-y: auto; flex: 1; }
+.tm-rows li { display: flex; border-bottom: 1px solid var(--border); }
+.tm-rows li.on { background: rgba(76, 141, 255, .14); }
+.tm-pick { flex: 1; min-width: 0; padding: 9px 4px 9px 10px; background: none; border: 0; color: var(--text); font-family: inherit; cursor: pointer; }
+.tm-pick .up { color: #16c784; }
+.tm-pick .down { color: #ea3943; }
+.tm-del { width: 26px; background: none; border: 0; color: var(--muted); cursor: pointer; }
+.tm-empty { padding: 12px; font-size: 13px; color: var(--muted); }
+/* Écrans étroits : la liste passe sous les graphiques, les 2 graphiques s'empilent */
 @media (max-width: 900px) {
-  .terminal-wrap { grid-template-columns: 1fr; height: auto; }
-  .terminal-sidebar { border-right: none; border-bottom: 1px solid var(--border); padding-bottom: 20px; }
-  .terminal-charts { grid-template-columns: 1fr; }
+  .tm { grid-template: "bar" auto "grid" minmax(0, 1.6fr) "watch" minmax(0, 1fr) / minmax(0, 1fr); height: calc(100dvh - 110px); min-height: 640px; }
+  .tm.nolist { grid-template: "bar" auto "grid" minmax(0, 1fr) / minmax(0, 1fr); }
+  .tm.dual .tm-grid { grid-template: repeat(2, minmax(0, 1fr)) / minmax(0, 1fr); }
+  .tm.full { min-height: 0; }
+}
+@media (max-width: 900px) and (orientation: landscape) {
+  .tm.dual .tm-grid { grid-template: minmax(0, 1fr) / repeat(2, minmax(0, 1fr)); }
+  .tm.full { grid-template: "bar" auto "grid" minmax(0, 1fr) / minmax(0, 1fr); }
+  .tm.full .tm-watch { display: none; }
 }
 
-/* Terminal : un seul graphique = toute la largeur ; hauteur garantie */
-.terminal-chart { min-height: 360px; }
-.terminal-chart:first-child:has(+ .hidden) { grid-column: 1 / -1; }
